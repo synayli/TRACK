@@ -123,17 +123,23 @@ new class extends Component
     // Calculate the actual end date based on the start date and duration.
     // The start date counts as Day 1, so subtract 1 day from the duration.
     private function calculateActualEndDate(): void
-    {   
-        // Only calculate when both dates and a valid duration are provided.
+    {
         if ($this->actualStartDate && $this->durationDays && $this->durationDays > 0) {
             $days = (int) ceil((float) $this->durationDays);
 
-            // Set the end date automatically using the inclusive Day 1 calculation.
-            $this->actualEndDate = \Carbon\Carbon::parse($this->actualStartDate)
-                ->addDays($days - 1)
-                ->format('Y-m-d');
+            $endDate = \Carbon\Carbon::parse($this->actualStartDate);
+
+            // Count working days only (Monday to Friday).
+            while ($days > 1) {
+                $endDate->addDay();
+
+                if ($endDate->isWeekday()) {
+                    $days--;
+                }
+            }
+
+            $this->actualEndDate = $endDate->format('Y-m-d');
         } else {
-            // Clear the end date if the start date or duration is missing.
             $this->actualEndDate = '';
         }
     }
@@ -837,10 +843,26 @@ new class extends Component
             ->whereNotIn('status', ['completed'])
             ->whereNotNull('actual_start_date')
             ->whereNotNull('duration_days')
-            ->whereRaw(
-                'DATE_ADD(actual_start_date, INTERVAL CEIL(duration_days) - 1 DAY) < ?',
-                [today()->toDateString()]
-            );
+            ->get()
+            ->filter(function ($activity) {
+                $days = (int) ceil((float) $activity->duration_days);
+
+                $targetDate = \Carbon\Carbon::parse($activity->actual_start_date);
+
+                while ($targetDate->isWeekend()) {
+                    $targetDate->addDay();
+                }
+
+                while ($days > 1) {
+                    $targetDate->addDay();
+
+                    if ($targetDate->isWeekday()) {
+                        $days--;
+                    }
+                }
+
+                return $targetDate->lt(today());
+            });
 
         return [
             'total' => (clone $activities)->count(),
@@ -2022,7 +2044,7 @@ new class extends Component
 
                     <button
                         type="button"
-                        wire:click="$set('showPhaseForm', false)"
+                        wire:click="$set('showForm', false)"
                         class="inline-flex h-10 items-center justify-center rounded-lg border border-gray-300 bg-white px-4 text-sm font-medium text-gray-700 transition hover:bg-gray-100 dark:border-gray-600 dark:bg-[#202E26] dark:text-gray-300 dark:hover:bg-[#304438]"
                     >
                         Cancel

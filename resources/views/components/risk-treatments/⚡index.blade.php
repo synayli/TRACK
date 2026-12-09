@@ -70,6 +70,36 @@ new class extends Component
         $this->resetPage();
     }
 
+    public function updatedTargetDate($value): void
+    {
+        if ($value) {
+            $date = \Carbon\Carbon::parse($value);
+
+            if ($date->isSaturday()) {
+                $date->addDays(2);
+            } elseif ($date->isSunday()) {
+                $date->addDay();
+            }
+
+            $this->target_date = $date->format('Y-m-d');
+        }
+    }
+
+    public function updatedRevisedTargetDate($value): void
+    {
+        if ($value) {
+            $date = \Carbon\Carbon::parse($value);
+
+            if ($date->isSaturday()) {
+                $date->addDays(2);
+            } elseif ($date->isSunday()) {
+                $date->addDay();
+            }
+
+            $this->revised_target_date = $date->format('Y-m-d');
+        }
+    }
+
     private function resetForm(): void
     {
         $this->risk_id = '';
@@ -1872,7 +1902,7 @@ new class extends Component
 
                     <div class="flex flex-col-reverse gap-3 border-t border-[#E8EFEB] bg-[#FAFCFB] px-6 py-4 dark:border-[#35483E] dark:bg-[#1D2D24] sm:flex-row sm:justify-end">
                         <button type="button" wire:click="closeCreateModal"
-                            class="rounded-xl border border-[#DCE7E0] px-5 py-2.5 text-sm font-semibold">Cancel</button>
+                            class="rounded-xl border border-[#DCE7E0] px-5 py-2.5 text-sm font-semibold transition-colors hover:bg-[#E8F1EC] hover:border-[#286B57] dark:hover:bg-[#30483B]">Cancel</button>
 
                         <button type="submit" wire:loading.attr="disabled" wire:target="save"
                             class="rounded-xl bg-[#286B57] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#205744] disabled:opacity-60">
@@ -2257,7 +2287,7 @@ new class extends Component
 
                     <div class="flex flex-col-reverse gap-3 border-t border-[#E8EFEB] bg-[#FAFCFB] px-6 py-4 dark:border-[#35483E] dark:bg-[#1D2D24] sm:flex-row sm:justify-end">
                         <button type="button" wire:click="closeEditModal"
-                            class="rounded-xl border border-[#DCE7E0] px-5 py-2.5 text-sm font-semibold">Cancel</button>
+                            class="rounded-xl border border-[#DCE7E0] px-5 py-2.5 text-sm font-semibold transition-colors hover:bg-[#E8F1EC] hover:border-[#286B57] dark:hover:bg-[#30483B]">Cancel</button>
 
                         <button type="submit" wire:loading.attr="disabled" wire:target="updateRisk"
                             class="rounded-xl bg-[#286B57] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#205744] disabled:opacity-60">
@@ -2414,7 +2444,7 @@ new class extends Component
                     <div class="flex flex-col-reverse gap-3 border-t border-[#E8EFEB] bg-[#FAFCFB] px-6 py-4 dark:border-[#35483E] dark:bg-[#1D2D24] sm:flex-row sm:justify-end">
                         <button type="button"
                             wire:click="cancelImport"
-                            class="rounded-xl border border-[#DCE7E0] px-5 py-2.5 text-sm font-semibold">
+                            class="rounded-xl border border-[#DCE7E0] px-5 py-2.5 text-sm font-semibold transition-colors hover:bg-[#E8F1EC] hover:border-[#286B57] dark:hover:bg-[#30483B]">
                             Cancel
                         </button>
 

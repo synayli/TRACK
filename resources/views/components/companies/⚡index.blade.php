@@ -237,6 +237,7 @@ new class extends Component
     {
         return [
             'companies' => Company::query()
+                ->whereNotIn('id', [2, 3])
                 ->withCount('users')
                 ->when($this->search, function ($query) {
                     $query->where(function ($q) {
@@ -296,7 +297,7 @@ new class extends Component
             >
 
             <select
-                wire:model.live="statusFilters"
+                wire:model.live="statusFilter"
                 class="w-full flex-1 rounded-lg border border-[#DCE5DF] bg-white px-4 py-2.5 text-sm text-gray-800 outline-none focus:border-[#286B57] focus:ring-1 focus:ring-[#286B57] dark:border-zinc-700 dark:bg-zinc-800 dark:text-white"
             >
                 <option value="all">All Statuses</option>

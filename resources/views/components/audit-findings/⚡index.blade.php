@@ -677,12 +677,34 @@ new class extends Component
         $this->showAllActivities = ! $this->showAllActivities;
     }
 
-    public function updatedFindingCategory($value): void
+    public function updatedActions($value, $key): void
     {
-        if ($value === 'ofi') {
-            $this->auditor = '';
-            $this->root_cause_analysis = '';
-            $this->correctives = [['corrective' => '']];
+        if (str_ends_with($key, '.completion_date') && $value) {
+            $date = \Carbon\Carbon::parse($value);
+
+            if ($date->isSaturday()) {
+                $date->addDays(2);
+            } elseif ($date->isSunday()) {
+                $date->addDay();
+            }
+
+            $index = (int) explode('.', $key)[0];
+            $this->actions[$index]['completion_date'] = $date->format('Y-m-d');
+        }
+    }
+
+    public function updatedTrackingRevisedCompletionDate($value): void
+    {
+        if ($value) {
+            $date = \Carbon\Carbon::parse($value);
+
+            if ($date->isSaturday()) {
+                $date->addDays(2);
+            } elseif ($date->isSunday()) {
+                $date->addDay();
+            }
+
+            $this->trackingRevisedCompletionDate = $date->format('Y-m-d');
         }
     }
 
@@ -2014,7 +2036,7 @@ new class extends Component
                                                     </p>
 
                                                     <p class="mt-1 text-[#829188]">
-                                                        {{ str_contains($field, 'date') && !empty($change['old']) ? \Illuminate\Support\Carbon::parse($change['old'])->format('d-m-Y') : ($change['old'] ?? 'Empty') }}
+                                                        {{ str_contains($field, 'date') && !empty($change['old']) && $change['old'] !== '—' ? \Illuminate\Support\Carbon::parse($change['old'])->format('d-m-Y') : ($change['old'] ?? 'Empty') }}
                                                         <svg
                                                             xmlns="http://www.w3.org/2000/svg"
                                                             viewBox="0 0 24 24"
@@ -2029,7 +2051,7 @@ new class extends Component
                                                             <path d="m12 5 7 7-7 7" />
                                                         </svg>
                                                         <span class="font-semibold text-[#386B59] dark:text-[#B9E4C9]">
-                                                            {{ str_contains($field, 'date') && !empty($change['new']) ? \Illuminate\Support\Carbon::parse($change['new'])->format('d-m-Y') : ($change['new'] ?? 'Empty') }}
+                                                            {{ str_contains($field, 'date') && !empty($change['new']) && $change['new'] !== '—' ? \Illuminate\Support\Carbon::parse($change['new'])->format('d-m-Y') : ($change['new'] ?? 'Empty') }}
                                                         </span>
                                                     </p>
                                                 </div>

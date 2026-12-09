@@ -84,6 +84,7 @@ new class extends Component
         $this->authorizeStaffManagement();
 
         $query = Company::query()
+            ->whereNotIn('id', [2, 3])
             ->withCount('users');
 
         if (! auth()->user()->isSuperAdmin()) {
@@ -688,7 +689,7 @@ new class extends Component
                             <select wire:model="selectedCompanyId"
                                 class="w-full rounded-lg border border-[#DCE5DF] px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-800 dark:text-white">
                                 <option value="">Select company</option>
-                                @foreach (\App\Models\Company::orderBy('name')->get() as $company)
+                                @foreach (\App\Models\Company::whereNotIn('id', [2, 3])->orderBy('name')->get() as $company)
                                     <option value="{{ $company->id }}">{{ $company->name }}</option>
                                 @endforeach
                             </select>
