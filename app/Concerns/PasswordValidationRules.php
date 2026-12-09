@@ -17,7 +17,7 @@ trait PasswordValidationRules
         return [
             'required',
             'string',
-            Password::min(8)
+            Password::min(12)
                 ->mixedCase()
                 ->numbers()
                 ->symbols(),

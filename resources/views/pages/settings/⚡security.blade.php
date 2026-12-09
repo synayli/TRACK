@@ -27,6 +27,17 @@ new #[Title('Security settings')] class extends Component {
 
     }
 
+    public function passwordRequirements(): array
+    {
+        return [
+            'length' => mb_strlen($this->password) >= 12,
+            'uppercase' => preg_match('/[A-Z]/', $this->password) === 1,
+            'lowercase' => preg_match('/[a-z]/', $this->password) === 1,
+            'number' => preg_match('/[0-9]/', $this->password) === 1,
+            'symbol' => preg_match('/[^A-Za-z0-9]/', $this->password) === 1,
+        ];
+    }
+
     /** Update the password for the currently authenticated user. **/
     public function updatePassword(): void
     {
@@ -86,7 +97,7 @@ new #[Title('Security settings')] class extends Component {
             @endif
             
             <flux:input
-                wire:model="password"
+                wire:model.live="password"
                 :label="__('New password')"
                 type="password"
                 required
@@ -95,16 +106,46 @@ new #[Title('Security settings')] class extends Component {
                 viewable
             />
 
-            <div class="rounded-lg border border-[#E5ECE8] bg-[#F8FAF9] p-2.5 dark:border-zinc-700 dark:bg-zinc-800">
-                <p class="mb-2 text-xs font-semibold text-[#286B57] dark:text-green-400">
-                    Password Requirements
-                </p>
-                <div class="grid grid-cols-2 gap-x-2 gap-y-1">
-                    <p class="text-xs text-gray-600 dark:text-gray-400">• 8 characters minimum</p>
-                    <p class="text-xs text-gray-600 dark:text-gray-400">• Uppercase letter (A–Z)</p>
-                    <p class="text-xs text-gray-600 dark:text-gray-400">• Lowercase letter (a–z)</p>
-                    <p class="text-xs text-gray-600 dark:text-gray-400">• Number (0–9)</p>
-                    <p class="col-span-2 text-xs text-gray-600 dark:text-gray-400">• Special character (!@#$%^&*)</p>
+            @php
+                $requirements = $this->passwordRequirements();
+                $metCount = count(array_filter($requirements));
+                $progress = ($metCount / 5) * 100;
+            @endphp
+
+            <div class="rounded-lg border border-[#E5ECE8] bg-[#F8FAF9] p-3 dark:border-zinc-700 dark:bg-zinc-800">
+                <div class="mb-2 flex items-center justify-between">
+                    <p class="text-xs font-semibold text-[#286B57] dark:text-green-400">
+                        Password Requirements
+                    </p>
+                    <span class="text-xs font-medium text-gray-500">
+                        {{ $metCount }}/5 completed
+                    </span>
+                </div>
+
+                <div class="mb-3 h-2 overflow-hidden rounded-full bg-gray-200 dark:bg-zinc-700">
+                    <div class="h-full rounded-full bg-[#286B57] transition-all duration-300"
+                        style="width: {{ $progress }}%">
+                    </div>
+                </div>
+
+                <div class="space-y-2 text-xs">
+                    @foreach ([
+                        'length' => 'At least 12 characters',
+                        'uppercase' => 'One uppercase letter (A-Z)',
+                        'lowercase' => 'One lowercase letter (a-z)',
+                        'number' => 'One number (0-9)',
+                        'symbol' => 'One special character (!@#$%^&*)',
+                    ] as $key => $label)
+                        <div class="flex items-center gap-2">
+                            @if ($requirements[$key])
+                                <span class="font-bold text-green-600">✓</span>
+                                <span class="text-green-700 dark:text-green-400">{{ $label }}</span>
+                            @else
+                                <span class="font-bold text-gray-400">○</span>
+                                <span class="text-gray-500 dark:text-gray-400">{{ $label }}</span>
+                            @endif
+                        </div>
+                    @endforeach
                 </div>
             </div>
 

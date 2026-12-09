@@ -714,7 +714,7 @@ new class extends Component
                                 Password Requirements
                             </p>
                             <div class="grid grid-cols-2 gap-x-2 gap-y-1">
-                                <p class="text-xs text-gray-600 dark:text-gray-400">• 8 characters minimum</p>
+                                <p class="text-xs text-gray-600 dark:text-gray-400">• 12 characters minimum</p>
                                 <p class="text-xs text-gray-600 dark:text-gray-400">• Uppercase letter (A–Z)</p>
                                 <p class="text-xs text-gray-600 dark:text-gray-400">• Lowercase letter (a–z)</p>
                                 <p class="text-xs text-gray-600 dark:text-gray-400">• Number (0–9)</p>
@@ -801,7 +801,7 @@ new class extends Component
                                 Password Requirements
                             </p>
                             <div class="grid grid-cols-2 gap-x-2 gap-y-1">
-                                <p class="text-xs text-gray-600 dark:text-gray-400">• 8 characters minimum</p>
+                                <p class="text-xs text-gray-600 dark:text-gray-400">• 12 characters minimum</p>
                                 <p class="text-xs text-gray-600 dark:text-gray-400">• Uppercase letter (A–Z)</p>
                                 <p class="text-xs text-gray-600 dark:text-gray-400">• Lowercase letter (a–z)</p>
                                 <p class="text-xs text-gray-600 dark:text-gray-400">• Number (0–9)</p>
