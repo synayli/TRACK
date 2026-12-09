@@ -28,10 +28,6 @@ Route::get('/project-activity-evidence/{id}/download', [ProjectActivityEvidenceC
     ->middleware(['auth', 'force-password-change'])
     ->name('project-activity-evidence.download');
 
-Route::livewire('/risks', 'risks.index')
-    ->middleware(['auth', 'force-password-change'])
-    ->name('risks.index');
-
 Route::livewire('/audit-findings', 'audit-findings.index')
     ->middleware(['auth', 'force-password-change'])
     ->name('audit-findings.index');
