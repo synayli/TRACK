@@ -353,7 +353,7 @@ new class extends Component
 };
 ?>
 
-<div class="mx-auto w-full max-w-7xl space-y-6 p-6">
+<div class="w-full max-w-none space-y-6 p-6">
 
     @if (auth()->user()->isSuperAdmin() && !$companyFilter)
 
@@ -368,8 +368,8 @@ new class extends Component
         </div>
 
         {{-- Company Search and Sorting --}}
-        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div class="relative w-full sm:max-w-md">
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
+            <div class="relative w-full sm:w-1/2">
                 <input
                     type="text"
                     wire:model.live.debounce.300ms="companySearch"
@@ -388,7 +388,7 @@ new class extends Component
 
             <select
                 wire:model.live="companySort"
-                class="w-full rounded-lg border border-[#DCE5DF] bg-white px-3 py-2.5 text-sm text-gray-700 focus:border-[#286B57] focus:ring-[#286B57] dark:border-zinc-700 dark:bg-zinc-900 dark:text-white sm:w-48"
+                class="w-full rounded-lg border border-[#DCE5DF] bg-white px-3 py-2.5 text-sm text-gray-700 focus:border-[#286B57] focus:ring-[#286B57] dark:border-zinc-700 dark:bg-zinc-900 dark:text-white sm:w-1/2"
             >
                 <option value="name_asc">Name: A–Z</option>
                 <option value="name_desc">Name: Z–A</option>
@@ -538,7 +538,7 @@ new class extends Component
             @if (auth()->user()->isSuperAdmin())
                 <select
                     wire:model.live="companyFilter"
-                    class="w-full rounded-lg border border-[#DCE5DF] bg-white px-4 py-2.5 text-sm text-gray-800 outline-none focus:border-[#286B57] dark:border-zinc-700 dark:bg-zinc-800 dark:text-white sm:max-w-xs"
+                    class="w-full rounded-lg border border-[#DCE5DF] bg-white px-4 py-2.5 text-sm text-gray-800 outline-none focus:border-[#286B57] dark:border-zinc-700 dark:bg-zinc-800 dark:text-white"
                 >
                     <option value="">All Companies</option>
 
