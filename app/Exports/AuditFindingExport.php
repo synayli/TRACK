@@ -250,6 +250,20 @@ class AuditFindingExport
                 $lastTemplateRow - $lastDataRow
             );
         }
+
+        // Apply borders to the entire populated table.
+        $borderLastRow = max(2, $lastDataRow);
+        $lastColumnLetter = Coordinate::stringFromColumnIndex($lastColumn);
+
+        $sheet->getStyle("A2:{$lastColumnLetter}{$borderLastRow}")
+            ->applyFromArray([
+                'borders' => [
+                    'allBorders' => [
+                        'borderStyle' => \PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN,
+                        'color' => ['argb' => 'FF000000'],
+                    ],
+                ],
+            ]);
     }
 
     private static function formatList(array $items): string
@@ -280,7 +294,7 @@ class AuditFindingExport
     }
 
     
-    public static function generateZip(Collection $findings): string
+    public static function generateZip(Collection $findings, string $companyName): string
     {
         $zipPath = tempnam(sys_get_temp_dir(), 'track_audit_zip_');
 
@@ -309,12 +323,12 @@ class AuditFindingExport
 
         $zip->addFile(
             $internalPath,
-            'Internal Audit Findings - DIASPORA Sdn Bhd.xlsx'
+            "Internal Audit Findings - {$companyName}.xlsx"
         );
 
         $zip->addFile(
             $externalPath,
-            'External Audit Findings - DIASPORA Sdn Bhd.xlsx'
+            "External Audit Findings - {$companyName}.xlsx"
         );
 
         $zip->close();

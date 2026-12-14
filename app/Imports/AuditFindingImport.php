@@ -87,13 +87,8 @@ class AuditFindingImport
 
                 // Find the actual column heading row.
                 for ($row = 1; $row <= $worksheet->getHighestRow(); $row++) {
-                    $clauseColumn = ($auditType === 'external' && $category === 'ofi')
-                        ? 'B'
-                        : 'A';
-
-                    $descriptionColumn = ($auditType === 'external' && $category === 'ofi')
-                        ? 'C'
-                        : 'B';
+                    $clauseColumn = 'B';
+                    $descriptionColumn = 'C';
 
                     $clause = strtolower(trim((string) $worksheet->getCell("{$clauseColumn}{$row}")->getValue()));
                     $description = strtolower(trim((string) $worksheet->getCell("{$descriptionColumn}{$row}")->getValue()));
@@ -111,8 +106,8 @@ class AuditFindingImport
                 }
 
                 $lastColumn = $category === 'nc'
-                    ? 'H'
-                    : ($auditType === 'external' ? 'F' : 'E');
+                    ? 'I'
+                    : ($auditType === 'external' ? 'G' : 'F');
 
                 // Read rows after the column headings.
                 for (
@@ -148,8 +143,8 @@ class AuditFindingImport
                         'sheet' => $sheetName,
                         'category' => $category,
                         'excel_row' => $row,
-                        'clause' => $get('A'),
-                        'description' => $get('B'),
+                        'clause' => $get('B'),
+                        'description' => $get('C'),
                         'auditor' => null,
                         'root_cause_analysis' => null,
                         'correctives' => [],
@@ -173,23 +168,24 @@ class AuditFindingImport
                     }
 
                     if ($category === 'nc') {
-                        $finding['auditor'] = $get('C');
-                        $finding['root_cause_analysis'] = $get('D');
-                        $finding['correctives'] = self::splitList($get('E'));
-                        $finding['action_plans'] = self::keepCellAsSingleItem($get('F'));
-                        $finding['assignees'] = self::splitList($get('G'));
-                        $finding['completion_dates'] = self::splitList($get('H'));
-                   } else {
+                        $finding['auditor'] = $get('D');
+                        $finding['root_cause_analysis'] = $get('E');
+                        $finding['correctives'] = self::splitList($get('F'));
+                        $finding['action_plans'] = self::keepCellAsSingleItem($get('G'));
+                        $finding['assignees'] = self::splitList($get('H'));
+                        $finding['completion_dates'] = self::splitList($get('I'));
+                    } else {
                         if ($auditType === 'external') {
                             $finding['clause'] = $get('B');
                             $finding['description'] = $get('C');
                             $finding['action_plans'] = self::keepCellAsSingleItem($get('D'));
                             $finding['assignees'] = self::splitList($get('E'));
                             $finding['completion_dates'] = self::splitList($get('F'));
+                            $finding['remarks'] = self::splitList($get('G'));
                         } else {
-                            $finding['action_plans'] = self::keepCellAsSingleItem($get('C'));
-                            $finding['assignees'] = self::splitList($get('D'));
-                            $finding['completion_dates'] = self::splitList($get('E'));
+                            $finding['action_plans'] = self::keepCellAsSingleItem($get('D'));
+                            $finding['assignees'] = self::splitList($get('E'));
+                            $finding['completion_dates'] = self::splitList($get('F'));
                         }
                     }
 

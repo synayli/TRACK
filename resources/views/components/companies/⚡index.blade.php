@@ -41,6 +41,24 @@ new class extends Component
     public string $password = '';
     public string $password_confirmation = '';
 
+    public function passwordChecks(): array
+    {
+        return [
+            'length' => strlen($this->password) >= 12,
+            'uppercase' => preg_match('/[A-Z]/', $this->password) === 1,
+            'lowercase' => preg_match('/[a-z]/', $this->password) === 1,
+            'number' => preg_match('/[0-9]/', $this->password) === 1,
+            'symbol' => preg_match('/[^A-Za-z0-9]/', $this->password) === 1,
+        ];
+    }
+
+    public function passwordMatches(): bool
+    {
+        return $this->password !== ''
+            && $this->password_confirmation !== ''
+            && $this->password === $this->password_confirmation;
+    }
+
     public function updatedSearch(): void
     {
         $this->resetPage();
@@ -571,24 +589,10 @@ new class extends Component
 
                                     <input
                                         type="password"
-                                        wire:model="password"
+                                        wire:model.live.debounce.300ms="password"
                                         autocomplete="new-password"
                                         class="w-full rounded-lg border border-[#DCE5DF] bg-white px-3 py-2.5 text-sm outline-none focus:border-[#286B57] dark:border-zinc-700 dark:bg-zinc-800 dark:text-white"
                                     >
-
-                                    <div class="mt-2 rounded-lg border border-[#E5ECE8] bg-[#F8FAF9] p-2.5 dark:border-zinc-700 dark:bg-zinc-800">
-                                        <p class="mb-2 text-xs font-semibold text-[#286B57] dark:text-green-400">
-                                            Password Requirements
-                                        </p>
-
-                                        <div class="grid grid-cols-2 gap-x-2 gap-y-1">
-                                            <p class="text-xs text-gray-600 dark:text-gray-400">• 12 characters minimum</p>
-                                            <p class="text-xs text-gray-600 dark:text-gray-400">• Uppercase letter (A–Z)</p>
-                                            <p class="text-xs text-gray-600 dark:text-gray-400">• Lowercase letter (a–z)</p>
-                                            <p class="text-xs text-gray-600 dark:text-gray-400">• Number (0–9)</p>
-                                            <p class="text-xs text-gray-600 dark:text-gray-400 col-span-2">• Special character (!@#$%^&*)</p>
-                                        </div>
-                                    </div>
 
                                     @error('password')
                                         <p class="mt-1 text-xs text-red-500">{{ $message }}</p>
@@ -602,10 +606,45 @@ new class extends Component
 
                                     <input
                                         type="password"
-                                        wire:model="password_confirmation"
+                                        wire:model.live.debounce.300ms="password_confirmation"
                                         autocomplete="new-password"
                                         class="w-full rounded-lg border border-[#DCE5DF] bg-white px-3 py-2.5 text-sm outline-none focus:border-[#286B57] dark:border-zinc-700 dark:bg-zinc-800 dark:text-white"
                                     >
+                                    @if ($password_confirmation !== '')
+                                        @if ($this->passwordMatches())
+                                            <p class="mt-1 text-xs font-medium text-green-600 dark:text-green-400">
+                                                <svg class="inline-block h-4 w-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6" /></svg> Passwords match
+                                            </p>
+                                        @else
+                                            <p class="mt-1 text-xs font-medium text-red-500">
+                                                <svg class="inline-block h-4 w-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9" /><path d="m9 9 6 6m0-6-6 6" /></svg> Passwords do not match
+                                            </p>
+                                        @endif
+                                    @endif
+                                </div>
+
+                                {{-- Password Requirements --}}
+                                <div class="mt-2 rounded-lg border border-[#E5ECE8] bg-[#F8FAF9] p-3 sm:col-span-2 dark:border-zinc-700 dark:bg-zinc-800">
+                                    <p class="mb-2 text-xs font-semibold text-[#286B57] dark:text-green-400">
+                                        Password Requirements
+                                    </p>
+
+                                    @php $checks = $this->passwordChecks(); @endphp
+
+                                    <div class="grid grid-cols-2 gap-x-4 gap-y-2">
+                                        @foreach ([
+                                            'length' => '12 characters minimum',
+                                            'uppercase' => 'Uppercase letter (A-Z)',
+                                            'lowercase' => 'Lowercase letter (a-z)',
+                                            'number' => 'Number (0-9)',
+                                            'symbol' => 'Special character (!@#$%^&*)',
+                                        ] as $key => $label)
+                                            <p class="text-xs {{ $checks[$key] ? 'text-green-600 dark:text-green-400' : 'text-gray-500 dark:text-gray-400' }} {{ $key === 'symbol' ? 'col-span-2' : '' }}">
+                                                <span>@if ($checks[$key])<svg class="h-4 w-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6" /></svg>@else<svg class="h-4 w-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9" /></svg>@endif</span>
+                                                {{ $label }}
+                                            </p>
+                                        @endforeach
+                                    </div>
                                 </div>
                             </div>
                         </div>

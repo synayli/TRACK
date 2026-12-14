@@ -1,18 +1,32 @@
 <?php
-
+use App\Models\Company;
 use App\Models\RiskTreatment;
 use App\Models\AuditFinding;
 use App\Models\ProjectActivity;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Component;
-
 new class extends Component
 {
+    public string $selectedCompanyId = '';
+    public function mount(): void
+    {
+        $this->selectedCompanyId = (string) Auth::user()->company_id;
+    }
+    public function updatedSelectedCompanyId($value): void
+    {
+        abort_unless(Auth::user()->isSuperAdmin(), 403);
+        Company::query()
+            ->whereNotIn('id', [2, 3])
+            ->findOrFail($value);
+    }
     public function with(): array
     {
-        $companyId = Auth::user()->company_id;
+        $user = Auth::user();
+        $companyId = $user->company_id;
+        if ($user->isSuperAdmin()) {
+            $companyId = $this->selectedCompanyId;
+        }
         $today = today();
-
         // =========================================
         // 1. Retrieve company records
         // =========================================
@@ -85,7 +99,6 @@ new class extends Component
             'low' => 'Low',
             'very_low' => 'Very Low',
         ];
-        
         $riskLevelStats = collect($riskLevelLabels)->mapWithKeys(
             function ($label, $key) use ($risks, $isRiskOverdue) {
                 $levelRisks = $risks->filter(
@@ -309,8 +322,13 @@ new class extends Component
         $overallProgress = $total > 0
             ? (int) round($progressSum / $total)
             : 0;
-
         return [
+            'companies' => Auth::user()->isSuperAdmin()
+                ? Company::query()
+                    ->whereNotIn('id', [2, 3])
+                    ->orderBy('name')
+                    ->get(['id', 'name'])
+                : collect(),
             'riskStats' => $riskStats,
             'auditStats' => $auditStats,
             'activityStats' => $activityStats,
@@ -339,7 +357,45 @@ new class extends Component
         <h1 class="text-2xl font-bold text-[#204D3D] dark:text-[#D9E9DF]">
             TRACK Dashboard
         </h1>
-
+        @if (auth()->user()->isSuperAdmin())
+            <div class="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center">
+                <div class="flex items-center gap-2.5 shrink-0">
+                    <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#E5F0E9] text-[#286B57] dark:bg-[#294638] dark:text-[#B7ED4B]">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M3 21h18" />
+                            <path d="M5 21V7l8-4v18" />
+                            <path d="M19 21V11l-6-4" />
+                            <path d="M9 9v.01M9 12v.01M9 15v.01M9 18v.01M16 13v.01M16 16v.01M16 19v.01" />
+                        </svg>
+                    </div>
+                    <div>
+                        <p class="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                            Company View
+                        </p>
+                        <p class="text-sm font-semibold text-[#204D3D] dark:text-[#D9E9DF]">
+                            Select company
+                        </p>
+                    </div>
+                </div>
+                <div class="relative w-full sm:w-72">
+                    <select
+                        wire:model.live="selectedCompanyId"
+                        class="w-full appearance-none rounded-lg border border-[#D5E3DA] bg-white py-2.5 pl-3 pr-10 text-sm font-medium text-[#263B33] shadow-sm outline-none transition hover:border-[#286B57] focus:border-[#286B57] focus:ring-2 focus:ring-[#286B57]/20 dark:border-[#466453] dark:bg-[#24382C] dark:text-white"
+                    >
+                        @foreach ($companies as $company)
+                            <option value="{{ $company->id }}">
+                                {{ $company->name }}
+                            </option>
+                        @endforeach
+                    </select>
+                    <div class="pointer-events-none absolute inset-y-0 right-3 flex items-center text-[#668174] dark:text-[#B7ED4B]">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="m7 10 5 5 5-5" />
+                        </svg>
+                    </div>
+                </div>
+            </div>
+        @endif
         <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
             Overall overview of your company's risk treatments, audit findings and project activities.
         </p>
@@ -386,41 +442,36 @@ new class extends Component
             <span>0%</span>
             <span>100%</span>
         </div>
-
         <div class="mt-6 grid grid-cols-4 gap-2 border-t border-[#C8DCCF] pt-5 dark:border-[#355443]">
-
             <div>
-                <p class="text-2xl font-bold text-[#286B57] dark:text-white">
+                <p class="text-center text-2xl font-bold text-[#286B57] dark:text-white">
                     {{ $overview['total'] }}
                 </p>
-                <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                <p class="text-center mt-1 text-sm text-gray-500 dark:text-gray-400">
                     Total Work Items
                 </p>
             </div>
-
             <div>
-                <p class="text-2xl font-bold text-green-600">
+                <p class="text-center text-2xl font-bold text-green-600">
                     {{ $overview['completed'] }}
                 </p>
-                <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                <p class="text-center mt-1 text-sm text-gray-500 dark:text-gray-400">
                     Completed
                 </p>
             </div>
-
             <div>
-                <p class="text-2xl font-bold text-blue-600">
+                <p class="text-center text-2xl font-bold text-blue-600">
                     {{ $overview['in_progress'] }}
                 </p>
-                <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                <p class="text-center mt-1 text-sm text-gray-500 dark:text-gray-400">
                     In Progress
                 </p>
             </div>
-
             <div>
-                <p class="text-2xl font-bold text-red-600">
+                <p class="text-center text-2xl font-bold text-red-600">
                     {{ $overview['overdue'] }}
                 </p>
-                <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                <p class="text-center mt-1 text-sm text-gray-500 dark:text-gray-400">
                     Overdue
                 </p>
             </div>
@@ -485,8 +536,6 @@ new class extends Component
                         style="width: {{ $riskStats['average_progress'] }}%"
                     ></div>
                 </div>
-
-                
                 <div class="mt-4 space-y-2 text-sm">
                     <div class="flex justify-between">
                         <span class="text-gray-600 dark:text-gray-300">Not Started</span>
@@ -713,11 +762,9 @@ new class extends Component
                 Distribution of risk treatments by risk level, including their progress and overdue status.
             </p>
         </div>
-
         <div class="overflow-x-auto">
             <table class="w-full min-w-[1100px] text-sm">
-
-                <thead class="bg-[#286B57] text-xs uppercase text-white dark:bg-[#204D3D]">   
+                <thead class="bg-[#286B57] text-xs uppercase text-white dark:bg-[#204D3D]">
                     <tr>
                         <th class="px-4 py-3 text-left">Risk Level</th>
                         <th class="px-4 py-3 text-center">Total</th>
@@ -820,33 +867,28 @@ new class extends Component
                 Findings by audit type and category, together with corrective action plan progress.
             </p>
         </div>
-
         <div class="grid grid-cols-2 gap-4 sm:grid-cols-4">
-
             <div class="rounded-lg border border-[#D7E3DB] bg-white p-4 dark:border-[#355443] dark:bg-[#1D3025]">
-                <p class="text-xs font-medium text-gray-500 dark:text-gray-400">Internal NC</p>
-                <p class="mt-2 text-2xl font-bold text-gray-800 dark:text-white">
+                <p class="text-xs font-medium text-center text-gray-500 dark:text-gray-400">Internal NC</p>
+                <p class="mt-2 text-2xl font-bold text-center text-gray-800 dark:text-white">
                     {{ $auditStats['internal_nc'] }}
                 </p>
             </div>
-
             <div class="rounded-lg border border-[#D7E3DB] bg-white p-4 dark:border-[#355443] dark:bg-[#1D3025]">
-                <p class="text-xs font-medium text-gray-500 dark:text-gray-400">Internal OFI</p>
-                <p class="mt-2 text-2xl font-bold text-gray-800 dark:text-white">
+                <p class="text-xs font-medium text-center text-gray-500 dark:text-gray-400">Internal OFI</p>
+                <p class="mt-2 text-2xl font-bold text-center text-gray-800 dark:text-white">
                     {{ $auditStats['internal_ofi'] }}
                 </p>
             </div>
-
             <div class="rounded-lg border border-[#D7E3DB] bg-white p-4 dark:border-[#355443] dark:bg-[#1D3025]">
-                <p class="text-xs font-medium text-gray-500 dark:text-gray-400">External NC</p>
-                <p class="mt-2 text-2xl font-bold text-gray-800 dark:text-white">
+                <p class="text-xs font-medium text-center text-gray-500 dark:text-gray-400">External NC</p>
+                <p class="mt-2 text-2xl font-bold text-center text-gray-800 dark:text-white">
                     {{ $auditStats['external_nc'] }}
                 </p>
             </div>
-
             <div class="rounded-lg border border-[#D7E3DB] bg-white p-4 dark:border-[#355443] dark:bg-[#1D3025]">
-                <p class="text-xs font-medium text-gray-500 dark:text-gray-400">External OFI</p>
-                <p class="mt-2 text-2xl font-bold text-gray-800 dark:text-white">
+                <p class="text-xs font-medium text-center text-gray-500 dark:text-gray-400">External OFI</p>
+                <p class="mt-2 text-2xl font-bold text-center text-gray-800 dark:text-white">
                     {{ $auditStats['external_ofi'] }}
                 </p>
             </div>
@@ -877,55 +919,45 @@ new class extends Component
                     style="width: {{ $auditStats['average_progress'] }}%"
                 ></div>
             </div>
-
             <div class="mt-5 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
-
                 <div>
-                    <p class="text-xl font-bold text-gray-700 dark:text-gray-200">
+                    <p class="text-center text-xl font-bold text-gray-700 dark:text-gray-200">
                         {{ $auditStats['not_started'] }}
                     </p>
-                    <p class="text-xs text-gray-500 dark:text-gray-400">Not Started</p>
+                    <p class="text-center text-xs text-gray-500 dark:text-gray-400">Not Started</p>
                 </div>
-
                 <div>
-                    <p class="text-xl font-bold text-blue-600">
+                    <p class="text-center text-xl font-bold text-blue-600">
                         {{ $auditStats['in_progress'] }}
                     </p>
-                    <p class="text-xs text-gray-500 dark:text-gray-400">In Progress</p>
+                    <p class="text-center text-xs text-gray-500 dark:text-gray-400">In Progress</p>
                 </div>
-
                 <div>
-                    <p class="text-xl font-bold text-amber-600">
+                    <p class="text-center text-xl font-bold text-amber-600">
                         {{ $auditStats['pending_verification'] }}
                     </p>
-                    <p class="text-xs text-gray-500 dark:text-gray-400">Pending Verification</p>
+                    <p class="text-center text-xs text-gray-500 dark:text-gray-400">Pending Verification</p>
                 </div>
-
                 <div>
-                    <p class="text-xl font-bold text-orange-600">
+                    <p class="text-center text-xl font-bold text-orange-600">
                         {{ $auditStats['on_hold'] }}
                     </p>
-                    <p class="text-xs text-gray-500 dark:text-gray-400">On Hold</p>
+                    <p class="text-center text-xs text-gray-500 dark:text-gray-400">On Hold</p>
                 </div>
-
                 <div>
-                    <p class="text-xl font-bold text-green-600">
+                    <p class="text-center text-xl font-bold text-green-600">
                         {{ $auditStats['completed'] }}
                     </p>
-                    <p class="text-xs text-gray-500 dark:text-gray-400">Complete</p>
+                    <p class="text-center text-xs text-gray-500 dark:text-gray-400">Complete</p>
                 </div>
-
                 <div>
-                    <p class="text-xl font-bold text-red-600">
+                    <p class="text-center text-xl font-bold text-red-600">
                         {{ $auditStats['overdue'] }}
                     </p>
-                    <p class="text-xs text-gray-500 dark:text-gray-400">Overdue</p>
+                    <p class="text-center text-xs text-gray-500 dark:text-gray-400">Overdue</p>
                 </div>
-
             </div>
-
         </div>
-
         <div class="mt-5 text-right">
             <a href="{{ route('audit-findings.index') }}"
                class="inline-flex items-center gap-1 whitespace-nowrap text-sm font-semibold text-[#286B57] hover:underline dark:text-[#B7ED4B]">
@@ -987,54 +1019,47 @@ new class extends Component
                             style="width: {{ $phase['average_progress'] }}%"
                         ></div>
                     </div>
-
                 </div>
             @endforeach
-
         </div>
-
         <div class="mt-6 grid grid-cols-5 gap-2 pt-5">
             <div>
-                <p class="text-xl font-bold text-gray-800 dark:text-white">
+                <p class="text-center text-xl font-bold text-gray-800 dark:text-white">
                     {{ $activityStats['total'] }}
                 </p>
-                <p class="text-xs text-gray-500 dark:text-gray-400">
+                <p class="text-center text-xs text-gray-500 dark:text-gray-400">
                     Total Activities
                 </p>
             </div>
-
             <div>
-                <p class="text-xl font-bold text-gray-600 dark:text-gray-300">
+                <p class="text-center text-xl font-bold text-gray-600 dark:text-gray-300">
                     {{ $activityStats['planned'] }}
                 </p>
-                <p class="text-xs text-gray-500 dark:text-gray-400">
+                <p class="text-center text-xs text-gray-500 dark:text-gray-400">
                     Planned
                 </p>
             </div>
-
             <div>
-                <p class="text-xl font-bold text-blue-600">
+                <p class="text-center text-xl font-bold text-blue-600">
                     {{ $activityStats['in_progress'] }}
                 </p>
-                <p class="text-xs text-gray-500 dark:text-gray-400">
+                <p class="text-center text-xs text-gray-500 dark:text-gray-400">
                     In Progress
                 </p>
             </div>
-
             <div>
-                <p class="text-xl font-bold text-green-600">
+                <p class="text-center text-xl font-bold text-green-600">
                     {{ $activityStats['completed'] }}
                 </p>
-                <p class="text-xs text-gray-500 dark:text-gray-400">
+                <p class="text-center text-xs text-gray-500 dark:text-gray-400">
                     Complete
                 </p>
             </div>
-
             <div>
-                <p class="text-xl font-bold text-red-600">
+                <p class="text-center text-xl font-bold text-red-600">
                     {{ $activityStats['overdue'] }}
                 </p>
-                <p class="text-xs text-gray-500 dark:text-gray-400">
+                <p class="text-center text-xs text-gray-500 dark:text-gray-400">
                     Overdue
                 </p>
             </div>

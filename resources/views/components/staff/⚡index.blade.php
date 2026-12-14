@@ -23,15 +23,36 @@ new class extends Component
     public bool $showCreateModal = false;
     public bool $showEditModal = false;
     public bool $showPasswordModal = false;
-
+    public bool $showDeleteModal = false;
+    public ?int $deletingUserId = null;
+    public string $deletingUserName = '';
+    public string $deleteConfirmationEmail = '';
+    public string $deleteConfirmationPhrase = '';
+    public bool $confirmDeleteImpact = false;
+    public bool $confirmDeleteIrreversible = false;
     public string $staffName = '';
     public string $staffEmail = '';
     public string $password = '';
     public string $password_confirmation = '';
-
+    public array $roleSelections = [];
+    public function passwordChecks(): array
+    {
+        return [
+            'length' => strlen($this->password) >= 12,
+            'uppercase' => preg_match('/[A-Z]/', $this->password) === 1,
+            'lowercase' => preg_match('/[a-z]/', $this->password) === 1,
+            'number' => preg_match('/[0-9]/', $this->password) === 1,
+            'symbol' => preg_match('/[^A-Za-z0-9]/', $this->password) === 1,
+        ];
+    }
+    public function passwordMatches(): bool
+    {
+        return $this->password !== ''
+            && $this->password_confirmation !== ''
+            && $this->password === $this->password_confirmation;
+    }
     public ?int $editingUserId = null;
     public ?int $resetUserId = null;
-
     private function authorizeStaffManagement(): void
     {
         $user = auth()->user();
@@ -332,24 +353,125 @@ new class extends Component
         $staff->update([
             'password' => $this->password,
         ]);
-
         $this->closePasswordModal();
-
         session()->flash('success', 'Staff password reset successfully.');
     }
 
-    public function deleteStaff(int $id): void
+    public function updateStaffRole(int $id): void
     {
+        $this->authorizeStaffManagement();
+
+        // Only the Superadmin can change user roles across companies.
+        abort_unless(auth()->user()->isSuperAdmin(), 403);
+
         $staff = $this->manageableUsers()->findOrFail($id);
 
-        abort_unless($staff->id !== auth()->id(), 403);
-        abort_unless(! $staff->isSuperAdmin(), 403);
+        // Protect Superadmin accounts and prevent changing your own role.
+        abort_if($staff->isSuperAdmin() || $staff->id === auth()->id(), 403);
 
+        $role = $this->roleSelections[$id] ?? null;
+
+        if (! in_array($role, ['admin', 'staff'], true)) {
+            $this->addError("roleSelections.{$id}", 'Please select a valid role.');
+            return;
+        }
+
+        $staff->forceFill([
+            'is_admin' => $role === 'admin',
+            'is_super_admin' => false,
+        ])->save();
+
+        unset($this->staff);
+
+        session()->flash('success', "{$staff->name}'s role updated successfully.");
+    }
+
+    public function openDeleteModal(int $id): void
+    {
+        $this->authorizeStaffManagement();
+        $staff = $this->manageableUsers()->findOrFail($id);
+        // Never allow anyone to delete their own account.
+        abort_if($staff->id === auth()->id(), 403);
+        // Only a Superadmin can delete another Superadmin account.
+        abort_if(
+            $staff->isSuperAdmin() && ! auth()->user()->isSuperAdmin(),
+            403
+        );
+        $this->resetValidation();
+        $this->deletingUserId = $staff->id;
+        $this->deletingUserName = $staff->name;
+        $this->deleteConfirmationEmail = '';
+        $this->deleteConfirmationPhrase = '';
+        $this->confirmDeleteImpact = false;
+        $this->confirmDeleteIrreversible = false;
+        $this->showDeleteModal = true;
+    }
+    public function closeDeleteModal(): void
+    {
+        $this->showDeleteModal = false;
+        $this->deletingUserId = null;
+        $this->deletingUserName = '';
+        $this->deleteConfirmationEmail = '';
+        $this->deleteConfirmationPhrase = '';
+        $this->confirmDeleteImpact = false;
+        $this->confirmDeleteIrreversible = false;
+        $this->resetValidation();
+    }
+    public function deleteStaff(): void
+    {
+        $this->authorizeStaffManagement();
+        $staff = $this->manageableUsers()
+            ->findOrFail($this->deletingUserId);
+        // Never allow self-deletion.
+        abort_if($staff->id === auth()->id(), 403);
+        // Only a Superadmin can delete another Superadmin.
+        abort_if(
+            $staff->isSuperAdmin() && ! auth()->user()->isSuperAdmin(),
+            403
+        );
+        if (! $this->confirmDeleteImpact) {
+            $this->addError(
+                'confirmDeleteImpact',
+                'Please confirm that you understand the impact.'
+            );
+            return;
+        }
+        if (! $this->confirmDeleteIrreversible) {
+            $this->addError(
+                'confirmDeleteIrreversible',
+                'Please confirm that you understand this action is irreversible.'
+            );
+            return;
+        }
+        $this->validate([
+            'deleteConfirmationEmail' => ['required', 'string'],
+            'deleteConfirmationPhrase' => ['required', 'string'],
+        ]);
+        if (
+            Str::lower(trim($this->deleteConfirmationEmail))
+            !== Str::lower($staff->email)
+        ) {
+            $this->addError(
+                'deleteConfirmationEmail',
+                'The email address does not match.'
+            );
+            return;
+        }
+        if ($this->deleteConfirmationPhrase !== 'DELETE') {
+            $this->addError(
+                'deleteConfirmationPhrase',
+                'Please type DELETE exactly to confirm.'
+            );
+            return;
+        }
+        $staffName = $staff->name;
         $staff->delete();
-
+        $this->closeDeleteModal();
         unset($this->staff, $this->companies);
-
-        session()->flash('success', 'Staff account deleted successfully.');
+        session()->flash(
+            'success',
+            "{$staffName}'s account has been permanently deleted."
+        );
     }
 };
 ?>
@@ -461,11 +583,8 @@ new class extends Component
             <div class="border-t border-[#E8EFEB] px-5 py-4 dark:border-zinc-800">
                 {{ $this->companies->links() }}
             </div>
-
         </div>
-
     @else
-    
     {{-- Page Header --}}
     <div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
         <div>
@@ -554,19 +673,16 @@ new class extends Component
         </div>
 
         <div class="overflow-x-auto">
-            <table class="w-full text-left text-sm">
-
+            <table class="w-full text-left text-sm min-w-max">
                 <thead class="bg-[#DCEAE2] text-xs uppercase text-[#294B3A] dark:bg-zinc-800 dark:text-gray-300">
                     <tr>
                         <th class="px-5 py-4 font-semibold">Staff Name</th>
-                        <th class="px-5 py-4 font-semibold">Email Address</th>
-
+                        <th class="px-5 text-center py-4 font-semibold">Email Address</th>
                         @if (auth()->user()->isSuperAdmin())
-                            <th class="px-5 py-4 font-semibold">Company</th>
+                            <th class="px-5 py-4 text-center font-semibold">Company</th>
                         @endif
-
-                        <th class="px-5 py-4 font-semibold">Role</th>
-                        <th class="px-5 py-4 text-center font-semibold">Actions</th>
+                        <th class="px-5 py-4 text-center font-semibold whitespace-nowrap">Role</th>
+                        <th class="px-5 py-4 text-center font-semibold whitespace-nowrap min-w-[260px]">Actions</th>
                     </tr>
                 </thead>
 
@@ -589,11 +705,32 @@ new class extends Component
                                 </td>
                             @endif
 
-                            <td class="px-5 py-4">
+                            <td class="px-5 py-4 text-center align-middle whitespace-nowrap">
                                 @if ($staff->isSuperAdmin())
-                                    <span class="rounded-full bg-purple-100 px-2.5 py-1 text-xs font-medium text-purple-700 dark:bg-purple-950 dark:text-purple-300">
+                                    <span class="rounded-full bg-purple-100 px-2.5 py-1 text-xs font-medium text-purple-700 dark:bg-purple-950 dark:text-purple-300 whitespace-nowrap">
                                         Super Admin
                                     </span>
+                                @elseif (auth()->user()->isSuperAdmin() && $staff->id !== auth()->id())
+                                    <div class="flex items-center justify-center gap-2">
+                                        <select
+                                            wire:model="roleSelections.{{ $staff->id }}"
+                                            class="rounded-lg border border-[#DCE5DF] bg-white px-3 py-2 text-xs text-gray-700 outline-none focus:border-[#286B57] dark:border-zinc-700 dark:bg-zinc-800 dark:text-white"
+                                        >
+                                            <option value="staff" @selected(!$staff->isAdmin())>Staff</option>
+                                            <option value="admin" @selected($staff->isAdmin())>Company Admin</option>
+                                        </select>
+                                        <button
+                                            type="button"
+                                            wire:click="updateStaffRole({{ $staff->id }})"
+                                            wire:loading.attr="disabled"
+                                            class="text-xs font-semibold text-[#286B57] hover:underline dark:text-[#B7ED4B]"
+                                        >
+                                            Save
+                                        </button>
+                                    </div>
+                                    @error("roleSelections.{$staff->id}")
+                                        <p class="mt-1 text-xs text-red-600">{{ $message }}</p>
+                                    @enderror
                                 @elseif ($staff->isAdmin())
                                     <span class="rounded-full bg-blue-100 px-2.5 py-1 text-xs font-medium text-blue-700 dark:bg-blue-950 dark:text-blue-300">
                                         Company Admin
@@ -606,8 +743,7 @@ new class extends Component
                             </td>
 
                             <td class="px-5 py-4">
-                                <div class="flex items-center justify-center gap-3">
-
+                                <div class="flex items-center justify-center gap-4 whitespace-nowrap">
                                     <button
                                         type="button"
                                         wire:click="openEditModal({{ $staff->id }})"
@@ -623,12 +759,13 @@ new class extends Component
                                     >
                                         Reset Password
                                     </button>
-
-                                    @if (!$staff->isSuperAdmin() && $staff->id !== auth()->id())
+                                    @if (
+                                        $staff->id !== auth()->id()
+                                        && (auth()->user()->isSuperAdmin() || !$staff->isSuperAdmin())
+                                    )
                                         <button
                                             type="button"
-                                            wire:click="deleteStaff({{ $staff->id }})"
-                                            wire:confirm="Are you sure you want to delete this staff account? This action cannot be undone."
+                                            wire:click="openDeleteModal({{ $staff->id }})"
                                             class="text-sm font-medium text-red-600 hover:underline dark:text-red-400"
                                         >
                                             Delete
@@ -706,29 +843,67 @@ new class extends Component
 
                     <div>
                         <label class="mb-1 block text-sm font-medium">Password</label>
-                        <input type="password" wire:model="password"
-                            class="w-full rounded-lg border border-[#DCE5DF] px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-800 dark:text-white">
+                        <input
+                            type="password"
+                            wire:model.live.debounce.300ms="password"
+                            autocomplete="new-password"
+                            class="w-full rounded-lg border border-[#DCE5DF] px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-800 dark:text-white"
+                        >
+
+                        @php
+                            $checks = $this->passwordChecks();
+                        @endphp
 
                         <div class="mt-2 rounded-lg border border-[#E5ECE8] bg-[#F8FAF9] p-2.5 dark:border-zinc-700 dark:bg-zinc-800">
                             <p class="mb-2 text-xs font-semibold text-[#286B57] dark:text-green-400">
                                 Password Requirements
                             </p>
+
                             <div class="grid grid-cols-2 gap-x-2 gap-y-1">
-                                <p class="text-xs text-gray-600 dark:text-gray-400">• 12 characters minimum</p>
-                                <p class="text-xs text-gray-600 dark:text-gray-400">• Uppercase letter (A–Z)</p>
-                                <p class="text-xs text-gray-600 dark:text-gray-400">• Lowercase letter (a–z)</p>
-                                <p class="text-xs text-gray-600 dark:text-gray-400">• Number (0–9)</p>
-                                <p class="col-span-2 text-xs text-gray-600 dark:text-gray-400">• Special character (!@#$%^&*)</p>
+                                @foreach ([
+                                    'length' => '12 characters minimum',
+                                    'uppercase' => 'Uppercase letter (A–Z)',
+                                    'lowercase' => 'Lowercase letter (a–z)',
+                                    'number' => 'Number (0–9)',
+                                    'symbol' => 'Special character (!@#$%^&*)',
+                                ] as $key => $label)
+                                    <p class="{{ $key === 'symbol' ? 'col-span-2' : '' }} flex items-center gap-1.5 text-xs {{ $checks[$key] ? 'text-[#286B57] dark:text-green-400' : 'text-gray-500 dark:text-gray-400' }}">
+                                        @if ($checks[$key])
+                                            <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2">
+                                                <path d="m3 8 3 3 7-7" stroke-linecap="round" stroke-linejoin="round"/>
+                                            </svg>
+                                        @else
+                                            <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2">
+                                                <circle cx="8" cy="8" r="5.5"/>
+                                            </svg>
+                                        @endif
+                                        {{ $label }}
+                                    </p>
+                                @endforeach
                             </div>
                         </div>
 
-                        @error('password') <p class="mt-1 text-sm text-red-600">{{ $message }}</p> @enderror
+                        @error('password')<p class="mt-1 text-sm text-red-600">{{ $message }}</p> @enderror
                     </div>
 
                     <div>
                         <label class="mb-1 block text-sm font-medium">Confirm Password</label>
-                        <input type="password" wire:model="password_confirmation"
-                            class="w-full rounded-lg border border-[#DCE5DF] px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-800 dark:text-white">
+                        <input
+                            type="password"
+                            wire:model.live.debounce.300ms="password_confirmation"
+                            autocomplete="new-password"
+                            class="w-full rounded-lg border border-[#DCE5DF] px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-800 dark:text-white"
+                        >
+
+                        @if ($password_confirmation !== '')
+                            <p class="mt-1 flex items-center gap-1.5 text-xs {{ $this->passwordMatches() ? 'text-[#286B57] dark:text-green-400' : 'text-red-600' }}">
+                                @if ($this->passwordMatches())
+                                    Passwords match.
+                                @else
+                                    Passwords do not match.
+                                @endif
+                            </p>
+                        @endif
                     </div>
 
                     <div class="flex justify-end gap-3 pt-3">
@@ -793,29 +968,65 @@ new class extends Component
                 <form wire:submit="resetStaffPassword" class="mt-6 space-y-4">
                     <div>
                         <label class="mb-1 block text-sm font-medium">New Password</label>
-                        <input type="password" wire:model="password"
-                            class="w-full rounded-lg border border-[#DCE5DF] px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-800 dark:text-white">
+                        <input
+                            type="password"
+                            wire:model.live.debounce.300ms="password"
+                            autocomplete="new-password"
+                            class="w-full rounded-lg border border-[#DCE5DF] px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-800 dark:text-white"
+                        >
+
+                        @php
+                            $checks = $this->passwordChecks();
+                        @endphp
 
                         <div class="mt-2 rounded-lg border border-[#E5ECE8] bg-[#F8FAF9] p-2.5 dark:border-zinc-700 dark:bg-zinc-800">
                             <p class="mb-2 text-xs font-semibold text-[#286B57] dark:text-green-400">
                                 Password Requirements
                             </p>
+
                             <div class="grid grid-cols-2 gap-x-2 gap-y-1">
-                                <p class="text-xs text-gray-600 dark:text-gray-400">• 12 characters minimum</p>
-                                <p class="text-xs text-gray-600 dark:text-gray-400">• Uppercase letter (A–Z)</p>
-                                <p class="text-xs text-gray-600 dark:text-gray-400">• Lowercase letter (a–z)</p>
-                                <p class="text-xs text-gray-600 dark:text-gray-400">• Number (0–9)</p>
-                                <p class="col-span-2 text-xs text-gray-600 dark:text-gray-400">• Special character (!@#$%^&*)</p>
+                                @foreach ([
+                                    'length' => '12 characters minimum',
+                                    'uppercase' => 'Uppercase letter (A–Z)',
+                                    'lowercase' => 'Lowercase letter (a–z)',
+                                    'number' => 'Number (0–9)',
+                                    'symbol' => 'Special character (!@#$%^&*)',
+                                ] as $key => $label)
+                                    <p class="{{ $key === 'symbol' ? 'col-span-2' : '' }} flex items-center gap-1.5 text-xs {{ $checks[$key] ? 'text-[#286B57] dark:text-green-400' : 'text-gray-500 dark:text-gray-400' }}">
+                                        @if ($checks[$key])
+                                            <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2">
+                                                <path d="m3 8 3 3 7-7" stroke-linecap="round" stroke-linejoin="round"/>
+                                            </svg>
+                                        @else
+                                            <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2">
+                                                <circle cx="8" cy="8" r="5.5"/>
+                                            </svg>
+                                        @endif
+                                        {{ $label }}
+                                    </p>
+                                @endforeach
                             </div>
                         </div>
 
-                        @error('password') <p class="mt-1 text-sm text-red-600">{{ $message }}</p> @enderror
+                        @error('password')
+                            <p class="mt-1 text-sm text-red-600">{{ $message }}</p>
+                        @enderror
                     </div>
 
                     <div>
                         <label class="mb-1 block text-sm font-medium">Confirm New Password</label>
-                        <input type="password" wire:model="password_confirmation"
-                            class="w-full rounded-lg border border-[#DCE5DF] px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-800 dark:text-white">
+                        <input
+                            type="password"
+                            wire:model.live.debounce.300ms="password_confirmation"
+                            autocomplete="new-password"
+                            class="w-full rounded-lg border border-[#DCE5DF] px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-800 dark:text-white"
+                        >
+
+                        @if ($password_confirmation !== '')
+                            <p class="mt-1 text-xs {{ $this->passwordMatches() ? 'text-[#286B57] dark:text-green-400' : 'text-red-600' }}">
+                                {{ $this->passwordMatches() ? 'Passwords match.' : 'Passwords do not match.' }}
+                            </p>
+                        @endif
                     </div>
 
                     <div class="flex justify-end gap-3 pt-3">
@@ -832,6 +1043,143 @@ new class extends Component
             </div>
         </div>
     @endif
-
+    {{-- Delete Staff Confirmation Modal --}}
+    @if ($showDeleteModal)
+        <div
+            class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+            wire:click.self="closeDeleteModal"
+        >
+            <div class="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-xl bg-white p-6 shadow-xl dark:bg-zinc-900">
+                <div class="flex items-start gap-3">
+                    <div class="flex size-10 shrink-0 items-center justify-center rounded-full bg-red-100 text-red-600 dark:bg-red-950 dark:text-red-400">
+                        <svg
+                            xmlns="http://www.w3.org/2000/svg"
+                            class="size-5"
+                            fill="none"
+                            viewBox="0 0 24 24"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                        >
+                            <path
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                d="M12 9v3m0 4h.01M10.3 3.86 2.6 17.14A1.5 1.5 0 0 0 3.9 19.4h16.2a1.5 1.5 0 0 0 1.3-2.26L13.3 3.86a1.5 1.5 0 0 0-3 0Z"
+                            />
+                        </svg>
+                    </div>
+                    <div>
+                        <h2 class="text-lg font-semibold text-red-600 dark:text-red-400">
+                            Delete Staff Account
+                        </h2>
+                        <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                            You are about to permanently delete:
+                        </p>
+                        <p class="mt-1 font-semibold text-[#263B33] dark:text-white">
+                            {{ $deletingUserName }}
+                        </p>
+                    </div>
+                </div>
+                <div class="mt-5 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+                    <p class="font-semibold">Warning: This action cannot be undone.</p>
+                    <p class="mt-1">
+                        The staff account will be deleted and the user will no longer be able to log in.
+                    </p>
+                </div>
+                <div class="mt-5 space-y-4">
+                    {{-- Confirmation 1 --}}
+                    <div>
+                        <label class="flex items-start gap-3 text-sm text-gray-700 dark:text-gray-300">
+                            <input
+                                type="checkbox"
+                                wire:model.live="confirmDeleteImpact"
+                                class="mt-1 rounded border-gray-300 text-red-600 focus:ring-red-500"
+                            >
+                            <span>
+                                I understand that this staff account will be permanently removed.
+                            </span>
+                        </label>
+                        @error('confirmDeleteImpact')
+                            <p class="mt-1 text-xs text-red-600">{{ $message }}</p>
+                        @enderror
+                    </div>
+                    {{-- Confirmation 2 --}}
+                    <div>
+                        <label class="flex items-start gap-3 text-sm text-gray-700 dark:text-gray-300">
+                            <input
+                                type="checkbox"
+                                wire:model.live="confirmDeleteIrreversible"
+                                class="mt-1 rounded border-gray-300 text-red-600 focus:ring-red-500"
+                            >
+                            <span>
+                                I understand that this deletion is irreversible.
+                            </span>
+                        </label>
+                        @error('confirmDeleteIrreversible')
+                            <p class="mt-1 text-xs text-red-600">{{ $message }}</p>
+                        @enderror
+                    </div>
+                    {{-- Confirmation 3 --}}
+                    <div>
+                        <label class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                            Enter the staff member's exact email address.
+                        </label>
+                        <input
+                            type="email"
+                            wire:model.live="deleteConfirmationEmail"
+                            placeholder="Enter staff email"
+                            class="w-full rounded-lg border border-[#DCE5DF] px-3 py-2 text-sm focus:border-red-500 focus:ring-red-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-white"
+                        >
+                        @error('deleteConfirmationEmail')
+                            <p class="mt-1 text-sm text-red-600">{{ $message }}</p>
+                        @enderror
+                    </div>
+                    {{-- Confirmation 4 --}}
+                        <div>
+                            <label class="mb-1 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                                Type DELETE to confirm.
+                            </label>
+                            <input
+                                type="text"
+                                wire:model.live="deleteConfirmationPhrase"
+                                placeholder="Type DELETE"
+                                autocomplete="off"
+                                class="w-full rounded-lg border border-[#DCE5DF] px-3 py-2 text-sm focus:border-red-500 focus:ring-red-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-white"
+                            >
+                            @error('deleteConfirmationPhrase')
+                                <p class="mt-1 text-sm text-red-600">{{ $message }}</p>
+                            @enderror
+                        </div>
+                    </div>
+                    <div class="mt-6 flex justify-end gap-3">
+                        <button
+                            type="button"
+                            wire:click="closeDeleteModal"
+                            class="rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 dark:border-zinc-700 dark:text-gray-300 dark:hover:bg-zinc-800"
+                        >
+                            Cancel
+                        </button>
+                        <button
+                            type="button"
+                            wire:click="deleteStaff"
+                            wire:loading.attr="disabled"
+                            wire:target="deleteStaff"
+                            @disabled(
+                                !$confirmDeleteImpact ||
+                                !$confirmDeleteIrreversible ||
+                                trim($deleteConfirmationEmail) === '' ||
+                                $deleteConfirmationPhrase !== 'DELETE'
+                            )
+                            class="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                            <span wire:loading.remove wire:target="deleteStaff">
+                                Permanently Delete
+                            </span>
+                            <span wire:loading wire:target="deleteStaff">
+                                Deleting...
+                            </span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+        @endif
 </div>
-

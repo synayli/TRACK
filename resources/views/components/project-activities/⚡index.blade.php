@@ -1,7 +1,7 @@
 <?php
-
 use App\Models\ProjectActivity;
 use App\Models\ProjectActivityActivity;
+use App\Models\Company;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Livewire\Component;
@@ -44,25 +44,58 @@ new class extends Component
     public $actualEndDate = '';
     public $progress = 0;
     public $status = '';
-
     // Phase and activity ordering
     public $sortOrder = 0;
-
     // Expanded Project Activity phases
     public array $expandedPhases = [];
-
+    public ?int $selectedCompanyId = null;
+    public $companies = [];
     public function mount(): void
     {
+        $this->selectedCompanyId = Auth::user()->company_id;
+        $this->companies = Auth::user()->isSuperAdmin()
+            ? Company::where('is_active', true)->orderBy('name')->get()
+            : collect();
         $this->expandedPhases = ProjectActivity::query()
-            ->where('company_id', Auth::user()->company_id)
+            ->where('company_id', $this->companyId())
             ->where('row_type', 'phase')
             ->whereHas('children', function ($query) {
-                $query->where('company_id', Auth::user()->company_id);
+                $query->where('company_id', $this->companyId());
             })
             ->pluck('id')
             ->toArray();
     }
-
+    public function updatedSelectedCompanyId(): void
+    {
+        if (! Auth::user()->isSuperAdmin()) {
+            $this->selectedCompanyId = Auth::user()->company_id;
+            return;
+        }
+        $companyExists = Company::where('is_active', true)
+            ->whereKey($this->selectedCompanyId)
+            ->exists();
+        if (! $companyExists) {
+            $this->selectedCompanyId = Auth::user()->company_id;
+        }
+        $this->expandedPhases = ProjectActivity::query()
+            ->where('company_id', $this->companyId())
+            ->where('row_type', 'phase')
+            ->whereHas('children', function ($query) {
+                $query->where('company_id', $this->companyId());
+            })
+            ->pluck('id')
+            ->toArray();
+    }
+    private function companyId(): int
+    {
+        $user = Auth::user();
+        if ($user->isSuperAdmin()) {
+            return Company::where('is_active', true)
+                ->whereKey($this->selectedCompanyId)
+                ->value('id') ?? (int) $user->company_id;
+        }
+        return (int) $user->company_id;
+    }
     public function togglePhase(int $phaseId): void
     {
         if (in_array($phaseId, $this->expandedPhases)) {
@@ -198,8 +231,6 @@ new class extends Component
             $this->previewWordSchedule();
         }
     }
-
-    
     // Preview activities from a Word document
     public function previewWordSchedule(): void
     {
@@ -208,16 +239,42 @@ new class extends Component
         $this->validate([
             'wordImportFile' => 'required|file|mimes:docx|max:10240',
         ]);
-
-        $companyId = Auth::user()->company_id;
-
+        $companyId = $this->companyId();;
         $phases = ProjectActivity::where('company_id', $companyId)
             ->where('row_type', 'phase')
             ->get()
             ->keyBy(fn ($phase) => strtoupper(trim($phase->name)));
-
-        $document = IOFactory::load($this->wordImportFile->getRealPath());
-
+        $wordPath = $this->wordImportFile->getRealPath();
+        $zip = new \ZipArchive();
+        if ($zip->open($wordPath) === true) {
+            $invalidXml = [];
+            foreach (range(0, $zip->numFiles - 1) as $i) {
+                $fileName = $zip->getNameIndex($i);
+                if (!preg_match('/\.(xml|rels)$/i', $fileName)) {
+                    continue;
+                }
+                $content = $zip->getFromIndex($i);
+                if ($content === false) {
+                    continue;
+                }
+                libxml_use_internal_errors(true);
+                $xml = new \DOMDocument();
+                if (!$xml->loadXML($content)) {
+                    $errors = libxml_get_errors();
+                    $invalidXml[] = $fileName . ': ' .
+                        ($errors[0]->message ?? 'Invalid XML');
+                }
+                libxml_clear_errors();
+            }
+            $zip->close();
+            libxml_use_internal_errors(false);
+            if (!empty($invalidXml)) {
+                throw new \RuntimeException(
+                    'Invalid Word XML: ' . implode(' | ', $invalidXml)
+                );
+            }
+        }
+        $document = IOFactory::load($wordPath);
         $existingKeys = ProjectActivity::where('company_id', $companyId)
             ->where('row_type', 'activity')
             ->get()
@@ -284,19 +341,30 @@ new class extends Component
                     if (empty(array_filter($cells))) {
                         continue;
                     }
-
                     $firstCell = trim($cells[0] ?? '');
                     $secondCell = trim($cells[1] ?? '');
-
                     // Identify phase heading.
-                    if (
-                        preg_match('/^\d+\.?$/', $firstCell) &&
-                        $secondCell !== ''
-                    ) {
-                        $currentPhase = $phases->get(strtoupper($secondCell));
-                        continue;
+                    $phaseName = $secondCell;
+                    if ($phaseName === '' && $firstCell !== '') {
+                        $firstCellUpper = strtoupper(trim($firstCell));
+                        foreach ($phases as $phase) {
+                            $name = strtoupper(trim($phase->name));
+                            if (
+                                $name !== '' &&
+                                str_ends_with($firstCellUpper, $name)
+                            ) {
+                                $phaseName = $phase->name;
+                                break;
+                            }
+                        }
                     }
-
+                    if ($phaseName !== '') {
+                        $matchedPhase = $phases->get(strtoupper(trim($phaseName)));
+                        if ($matchedPhase) {
+                            $currentPhase = $matchedPhase;
+                            continue;
+                        }
+                    }
                     if (!$currentPhase || $secondCell === '') {
                         continue;
                     }
@@ -307,9 +375,7 @@ new class extends Component
                     $duration = isset($durationMatch[0])
                         ? (float) $durationMatch[0]
                         : null;
-
-                    $statusText = strtolower(trim($cells[6] ?? ''));
-
+                    $statusText = strtolower(trim($cells[7] ?? ''));
                     $status = match ($statusText) {
                         'completed' => 'completed',
                         'plan', 'schedule', 'scheduled' => 'plan',
@@ -359,13 +425,10 @@ new class extends Component
         if (empty($this->wordImportPreview)) {
             return;
         }
-
-        $companyId = Auth::user()->company_id;
+        $companyId = $this->companyId();;
         $userId = Auth::id();
-
         $imported = 0;
         $skipped = 0;
-
         DB::transaction(function () use (
             $companyId,
             $userId,
@@ -459,9 +522,7 @@ new class extends Component
             'progress' => 'required|integer|min:0|max:100',
             'status' => 'required|in:plan,in_progress,completed',
         ]);
-
-        $companyId = Auth::user()->company_id;
-
+        $companyId = $this->companyId();;
         // Confirm the selected phase belongs to this company.
         $parent = ProjectActivity::where('company_id', $companyId)
             ->where('row_type', 'phase')
@@ -510,12 +571,10 @@ new class extends Component
     public function updateActivity(): void
     {
         $this->resetValidation();
-
         $activity = ProjectActivity::where(
             'company_id',
-            Auth::user()->company_id
-        )->findOrFail($this->editingActivityId);
-
+            $this->companyId()
+        )->findOrFail($this->editingActivityId);findOrFail($this->editingActivityId);
         if ($activity->row_type !== 'activity') {
             abort(403, 'Phases cannot be edited.');
         }
@@ -566,21 +625,56 @@ new class extends Component
                 ],
             ]);
         });
-
         $this->closeForm();
-
         session()->flash('success', 'Activity updated successfully.');
     }
-
+    // Open the phase creation form
+    public function addPhase(): void
+    {
+        $this->resetValidation();
+        $this->editingPhaseId = null;
+        $this->phaseName = '';
+        $this->phaseScheduleNo = '';
+        $this->showPhaseForm = true;
+    }
+    // Save a new phase
+    public function savePhase(): void
+    {
+        $this->resetValidation();
+        $validated = $this->validate([
+            'phaseName' => 'required|string|max:255',
+            'phaseScheduleNo' => 'nullable|string|max:50',
+        ]);
+        $companyId = $this->companyId();
+        DB::transaction(function () use ($validated, $companyId) {
+            $lastOrder = ProjectActivity::where('company_id', $companyId)
+                ->where('row_type', 'phase')
+                ->max('sort_order');
+            $phase = ProjectActivity::create([
+                'company_id' => $companyId,
+                'row_type' => 'phase',
+                'parent_id' => null,
+                'schedule_no' => $validated['phaseScheduleNo'] ?: null,
+                'sort_order' => ($lastOrder ?? -1) + 1,
+                'name' => $validated['phaseName'],
+            ]);
+            ProjectActivityActivity::create([
+                'project_activity_id' => $phase->id,
+                'user_id' => Auth::id(),
+                'activity_type' => 'created',
+                'description' => 'Phase created.',
+            ]);
+        });
+        $this->showPhaseForm = false;
+        session()->flash('success', 'Phase created successfully.');
+    }
     // Open the phase editing form
     public function editPhase(int $id): void
     {
-        $phase = ProjectActivity::where('company_id', Auth::user()->company_id)
+        $phase = ProjectActivity::where('company_id', $this->companyId())
             ->where('row_type', 'phase')
             ->findOrFail($id);
-
         $this->resetValidation();
-
         $this->editingPhaseId = $phase->id;
         $this->phaseName = $phase->name;
         $this->phaseScheduleNo = $phase->schedule_no ?? '';
@@ -592,11 +686,9 @@ new class extends Component
     public function updatePhase(): void
     {
         $this->resetValidation();
-
-        $phase = ProjectActivity::where('company_id', Auth::user()->company_id)
+        $phase = ProjectActivity::where('company_id', $this->companyId())
             ->where('row_type', 'phase')
             ->findOrFail($this->editingPhaseId);
-
         $validated = $this->validate([
             'phaseName' => 'required|string|max:255',
             'phaseScheduleNo' => 'nullable|string|max:50',
@@ -639,11 +731,9 @@ new class extends Component
         ) {
             abort(422, 'Progress must be a whole number between 0 and 100.');
         }
-
-        $activity = ProjectActivity::where('company_id', Auth::user()->company_id)
+        $activity = ProjectActivity::where('company_id', $this->companyId())
             ->where('row_type', 'activity')
             ->findOrFail($id);
-
         $oldValues = [
             'progress' => (int) $activity->progress,
             'status' => $activity->status,
@@ -689,11 +779,9 @@ new class extends Component
         if (!in_array($value, ['plan', 'in_progress', 'completed'], true)) {
             abort(422, 'Invalid activity status.');
         }
-
-        $activity = ProjectActivity::where('company_id', Auth::user()->company_id)
+        $activity = ProjectActivity::where('company_id', $this->companyId())
             ->where('row_type', 'activity')
             ->findOrFail($id);
-
         $oldValues = [
             'status' => $activity->status,
             'progress' => (int) $activity->progress,
@@ -743,22 +831,27 @@ new class extends Component
     {
         $activity = ProjectActivity::where(
             'company_id',
-            Auth::user()->company_id
+            $this->companyId()
         )->findOrFail($id);
-        
         if ($activity->row_type !== 'activity') {
             abort(403, 'Phases cannot be edited.');
         }
-
         $this->resetValidation();
-
         $this->editingActivityId = $activity->id;
-
         $this->rowType = 'activity';
         $this->parentId = $activity->parent_id ?? '';
-        $this->scheduleNo = $activity->schedule_no ?? '';
+        $this->scheduleNo = $activity->schedule_no
+            ?: (chr(97 + ProjectActivity::where('parent_id', $activity->parent_id)
+                ->where('row_type', 'activity')
+                ->where(function ($query) use ($activity) {
+                    $query->where('sort_order', '<', $activity->sort_order)
+                        ->orWhere(function ($q) use ($activity) {
+                            $q->where('sort_order', $activity->sort_order)
+                                ->where('id', '<=', $activity->id);
+                        });
+                })
+                ->count() - 1) . '.');
         $this->name = $activity->name;
-
         $this->expectedParticipants = $activity->expected_participants ?? '';
         $this->durationDays = $activity->duration_days ?? '';
         $this->actualStartDate = $activity->actual_start_date?->format('Y-m-d') ?? '';
@@ -775,7 +868,7 @@ new class extends Component
     // Delete a phase and all its related records
     public function deletePhase(int $id): void
     {
-        $phase = ProjectActivity::where('company_id', Auth::user()->company_id)
+        $phase = ProjectActivity::where('company_id', $this->companyId())
             ->where('row_type', 'phase')
             ->with('children')
             ->findOrFail($id);
@@ -809,10 +902,9 @@ new class extends Component
     // Delete an activity and its related records
     public function deleteActivity(int $id): void
     {
-        $activity = ProjectActivity::where('company_id', Auth::user()->company_id)
+        $activity = ProjectActivity::where('company_id', $this->companyId())
             ->where('row_type', 'activity')
             ->findOrFail($id);
-
         DB::transaction(function () use ($activity) {
             // Delete related history and legacy records first.
             $activity->activities()->delete();
@@ -836,9 +928,8 @@ new class extends Component
     {
         $activities = ProjectActivity::where(
             'company_id',
-            Auth::user()->company_id
+            $this->companyId()
         )->where('row_type', 'activity');
-
         $overdue = (clone $activities)
             ->whereNotIn('status', ['completed'])
             ->whereNotNull('actual_start_date')
@@ -893,18 +984,15 @@ new class extends Component
             'overdue_progress' => round((clone $overdue)->avg('progress') ?? 0),
         ];
     }
-    
     // Export activities to a Word document
     public function exportWordSchedule()
     {
-        $company = \App\Models\Company::find(Auth::user()->company_id);
+        $company = Company::find($this->companyId());
         $companyName = strtoupper($company?->name ?? 'COMPANY NAME');
-
         $phpWord = new \PhpOffice\PhpWord\PhpWord();
-
+        \PhpOffice\PhpWord\Settings::setOutputEscapingEnabled(true);
         $phpWord->setDefaultFontName('Arial');
         $phpWord->setDefaultFontSize(9);
-
         $section = $phpWord->addSection([
             'orientation' => 'portrait',
             'pageSizeW' => 11906,
@@ -1003,12 +1091,11 @@ new class extends Component
                 ]
             );
         }
-
         // Get company phases and activities
-        $phases = ProjectActivity::where('company_id', Auth::user()->company_id)
+        $phases = ProjectActivity::where('company_id', $this->companyId())
             ->where('row_type', 'phase')
             ->with(['children' => function ($query) {
-                $query->where('company_id', Auth::user()->company_id)
+                $query->where('company_id', $this->companyId())
                     ->orderBy('sort_order');
             }])
             ->orderBy('sort_order')
@@ -1087,10 +1174,8 @@ new class extends Component
         // Download Word document
         $fileName = 'Implementation_Schedule_' .
             preg_replace('/[^A-Za-z0-9_-]/', '_', $companyName) .
-            '_' . now()->format('Ymd_His') . '.docx';
-
+            '_' . now()->format('Ymd') . '.docx';
         $filePath = tempnam(sys_get_temp_dir(), 'track_');
-
         $writer = \PhpOffice\PhpWord\IOFactory::createWriter(
             $phpWord,
             'Word2007'
@@ -1107,14 +1192,13 @@ new class extends Component
     public function getActivitiesProperty()
     {
         return ProjectActivity::query()
-            ->where('company_id', Auth::user()->company_id)
+            ->where('company_id', $this->companyId())
             ->where('row_type', 'phase')
             ->with([
                 'children' => function ($query) {
-                    $query->where('company_id', Auth::user()->company_id)
+                    $query->where('company_id', $this->companyId())
                         ->when(trim($this->search) !== '', function ($q) {
                             $search = trim($this->search);
-
                             $q->where(function ($childQuery) use ($search) {
                                 $childQuery->where('schedule_no', 'like', "%{$search}%")
                                     ->orWhere('name', 'like', "%{$search}%");
@@ -1131,12 +1215,9 @@ new class extends Component
     }
 };
 ?>
-
 <div class="space-y-6">
-    
     <!-- Page Heading -->
     <div class="flex flex-col gap-5 sm:flex-row sm:items-start sm:justify-between">
-
         <div>
             <h1 class="text-2xl font-bold text-gray-900 dark:text-white">
                 Project Activity
@@ -1145,11 +1226,26 @@ new class extends Component
             <p class="mt-1 text-sm text-gray-600 dark:text-gray-400">
                 Manage project implementation phases and activities.
             </p>
+            @if (Auth::user()->isSuperAdmin())
+                <div class="mt-4 max-w-xs">
+                    <label for="selectedCompanyId"
+                        class="mb-2 block text-sm font-semibold text-[#263B33] dark:text-[#E4EEE8]">
+                        Viewing Company
+                    </label>
+                    <select id="selectedCompanyId"
+                        wire:model.live="selectedCompanyId"
+                        class="w-full rounded-xl border border-[#DCE9E1] bg-white px-4 py-3 text-sm text-[#263B33] shadow-sm focus:border-[#286B57] focus:ring-[#286B57] dark:border-[#35483E] dark:bg-[#22332B] dark:text-white">
+                        @foreach ($companies as $company)
+                            <option value="{{ $company->id }}">
+                                {{ $company->name }}
+                            </option>
+                        @endforeach
+                    </select>
+                </div>
+            @endif
         </div>
-
         <div class="flex flex-col gap-3 sm:w-auto">
             <div class="flex items-center gap-2">
-
                 <input
                     type="file"
                     id="wordImportFile"
@@ -1157,10 +1253,9 @@ new class extends Component
                     accept=".docx"
                     class="hidden"
                 >
-
                 <label
                     for="wordImportFile"
-                    class="cursor-pointer rounded-lg bg-[#286B57] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#205744]"
+                    class="cursor-pointer rounded-lg border border-[#286B57] px-4 py-2.5 text-sm font-semibold text-[#286B57] transition hover:bg-green-50 dark:border-[#4B806B] dark:text-[#B9DCC9] dark:hover:bg-[#202E26]"
                 >
                     Import Word
                 </label>
@@ -1168,26 +1263,31 @@ new class extends Component
                 <button
                     type="button"
                     wire:click="exportWordSchedule"
-                    class="rounded-lg border border-[#286B57] px-4 py-2.5 text-sm font-semibold text-[#286B57] hover:bg-green-50 dark:text-green-400 dark:hover:bg-gray-800"
+                    class="rounded-lg border border-[#286B57] px-4 py-2.5 text-sm font-semibold text-[#286B57] transition hover:bg-green-50 dark:border-[#4B806B] dark:text-[#B9DCC9] dark:hover:bg-[#202E26]"
                 >
                     Export Word
                 </button>
-
+                <button
+                    type="button"
+                    wire:click="addPhase"
+                    class="rounded-lg bg-[#286B57] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#205744]"
+                >
+                    Add Phase
+                </button>
             </div>
-
         </div>
-
     </div>
-
     <!-- Word Import Preview -->
     @if ($showWordImportPreview)
         @php
             $newCount = collect($wordImportPreview)->where('duplicate', false)->count();
             $duplicateCount = collect($wordImportPreview)->where('duplicate', true)->count();
         @endphp
-
-        <div class="rounded-xl border border-gray-200 bg-white p-5 shadow-sm dark:border-gray-700 dark:bg-[#1B2A21]">
-
+        <div
+            class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+            wire:click.self="$set('showWordImportPreview', false)"
+        >
+           <div class="w-full max-w-5xl max-h-[90vh] overflow-y-auto overflow-x-hidden rounded-xl border border-gray-200 bg-white p-5 shadow-xl dark:border-gray-700 dark:bg-[#1B2A21]">
             <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                     <h2 class="text-lg font-bold text-gray-900 dark:text-white">
@@ -1296,17 +1396,13 @@ new class extends Component
                     </span>
                 </button>
             </div>
-
         </div>
+    </div>
     @endif
-
-    
     <!-- Activity Summary -->
     <div class="space-y-4">
-
         <!-- Main Summary Cards -->
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
-
             <!-- Total Activities -->
             <div class="rounded-xl border border-gray-200 bg-white p-5 dark:border-gray-700 dark:bg-[#1B2A21]">
                 <p class="text-sm font-medium text-gray-500 dark:text-gray-400">
@@ -1371,7 +1467,8 @@ new class extends Component
                         </span>
                         <span class="text-sm text-gray-500 dark:text-gray-400">
                             {{ $this->summary['planned'] }} activities
-                            · {{ $this->summary['planned_progress'] }}% average
+                                <svg class="inline-block h-1 w-1 mx-1 align-middle" viewBox="0 0 4 4" fill="currentColor"><circle cx="2" cy="2" r="2" /></svg>
+                            {{ $this->summary['planned_progress'] }}% average
                         </span>
                     </div>
                     <div class="h-2 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700">
@@ -1390,7 +1487,8 @@ new class extends Component
                         </span>
                         <span class="text-sm text-gray-500 dark:text-gray-400">
                             {{ $this->summary['in_progress'] }} activities
-                            · {{ $this->summary['in_progress_progress'] }}% average
+                                <svg class="inline-block h-1 w-1 mx-1 align-middle" viewBox="0 0 4 4" fill="currentColor"><circle cx="2" cy="2" r="2" /></svg>
+                            {{ $this->summary['in_progress_progress'] }}% average
                         </span>
                     </div>
                     <div class="h-2 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700">
@@ -1409,7 +1507,8 @@ new class extends Component
                         </span>
                         <span class="text-sm text-gray-500 dark:text-gray-400">
                             {{ $this->summary['completed'] }} activities
-                            · {{ $this->summary['completed_progress'] }}% average
+                                <svg class="inline-block h-1 w-1 mx-1 align-middle" viewBox="0 0 4 4" fill="currentColor"><circle cx="2" cy="2" r="2" /></svg>
+                            {{ $this->summary['completed_progress'] }}% average
                         </span>
                     </div>
                     <div class="h-2 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700">
@@ -1595,13 +1694,10 @@ new class extends Component
                                     'completed' => 'bg-green-100 text-green-700 dark:bg-green-950 dark:text-green-300',
                                 ];
                             @endphp
-
                             <tr class="hover:bg-gray-50 dark:hover:bg-[#26382D]">
-
                                 <td class="px-4 py-4 pl-8 text-gray-700 dark:text-gray-300">
-                                    {{ chr(97 + $index) }}.
+                                    {{ $activity->schedule_no ?: chr(97 + $index) . '.' }}
                                 </td>
-
                                 <td class="px-4 py-4 text-center font-medium text-gray-900 dark:text-white">
                                     <div class="mx-auto max-w-xs text-justify">
                                         {{ $activity->name }}
@@ -1717,7 +1813,6 @@ new class extends Component
                                         >
                                             Edit
                                         </button>
-                    
                                         <button
                                             type="button"
                                             wire:click="deleteActivity({{ $activity->id }})"
@@ -1762,329 +1857,283 @@ new class extends Component
             <div class="my-8 max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-xl border border-gray-200 bg-white p-6 shadow-xl dark:border-gray-700 dark:bg-[#1B2A21]">
                 @php
                     $editingActivity = $editingActivityId
-                        ? \App\Models\ProjectActivity::where('company_id', Auth::user()->company_id)
+                        ? \App\Models\ProjectActivity::where('company_id', $this->companyId())
                             ->with('activities.user')
                             ->find($editingActivityId)
                         : null;
                 @endphp
-                <h2 class="text-xl font-bold text-gray-900 dark:text-white">
-                    {{ $editingActivityId ? 'Edit' : 'Add New' }} {{ ucfirst($rowType) }}
-                </h2>
-
-                <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                    Enter the {{ $rowType }} details below.
-                </p>
-
-                <div class="mt-6 grid grid-cols-1 gap-5 md:grid-cols-2">
-
-                    <!-- Schedule Number -->
-                    <div>
-                        <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-                            No.
-                        </label>
-
-                        <input
-                            type="text"
-                            wire:model="scheduleNo"
-                            placeholder="e.g. 1. or a."
-                            class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-600 dark:bg-[#202E26] dark:text-white"
-                        />
-
-                        @error('scheduleNo')
-                            <p class="mt-1 text-sm text-red-500">{{ $message }}</p>
-                        @enderror
-                    </div>
-  
-                    <!-- Activity Name -->
-                    <div class="md:col-span-2">
-                        <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-                            Activity Name *
-                        </label>
-
-                        <input
-                            type="text"
-                            wire:model="name"
-                            placeholder="Enter activity name"
-                            required
-                            class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-600 dark:bg-[#202E26] dark:text-white"
-                        />
-
-                        @error('name')
-                            <p class="mt-1 text-sm text-red-500">{{ $message }}</p>
-                        @enderror
-                    </div>
-
-                    <!-- Expected Participants -->
-                    <div class="md:col-span-2">
-                        <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-                            Expected Participants *
-                        </label>
-
-                        <textarea
-                            wire:model="expectedParticipants"
-                            rows="2"
-                            placeholder="Enter expected participants"
-                            required
-                            class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-600 dark:bg-[#202E26] dark:text-white"
-                        ></textarea>
-
-                            @error('expectedParticipants')
+                <form wire:submit.prevent="{{ $editingActivityId ? 'updateActivity' : 'saveActivity' }}">
+                    <h2 class="text-xl font-bold text-gray-900 dark:text-white">
+                        {{ $editingActivityId ? 'Edit' : 'Add New' }} {{ ucfirst($rowType) }}
+                    </h2>
+                    <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                        Enter the {{ $rowType }} details below.
+                    </p>
+                    <div class="mt-6 grid grid-cols-1 gap-5 md:grid-cols-2">
+                        <!-- Schedule Number -->
+                        <div>
+                            <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                                No.
+                            </label>
+                            <input
+                                type="text"
+                                wire:model="scheduleNo"
+                                placeholder="e.g. 1. or a."
+                                class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-600 dark:bg-[#202E26] dark:text-white"
+                            />
+                            @error('scheduleNo')
                                 <p class="mt-1 text-sm text-red-500">{{ $message }}</p>
                             @enderror
                         </div>
-
-                        <!-- Duration -->
-                        <div>
+                        <!-- Activity Name -->
+                        <div class="md:col-span-2">
                             <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-                                Duration (Days) *
+                                Activity Name *
                             </label>
-
                             <input
-                                type="number"
-                                wire:model="durationDays"
-                                min="0.5"
-                                step="0.5"
-                                placeholder="e.g. 7"
+                                type="text"
+                                wire:model="name"
+                                placeholder="Enter activity name"
                                 required
                                 class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-600 dark:bg-[#202E26] dark:text-white"
                             />
-
-                            @error('durationDays')
+                            @error('name')
                                 <p class="mt-1 text-sm text-red-500">{{ $message }}</p>
                             @enderror
                         </div>
-
-                        <!-- Progress -->
-                        <div>
+                        <!-- Expected Participants -->
+                        <div class="md:col-span-2">
                             <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-                                Progress (%) *
+                                Expected Participants *
                             </label>
-
-                            <input
-                                type="number"
-                                wire:model.live="progress"
-                                wire:change="checkProgress($event.target.value)"
-                                min="0"
-                                max="100"
+                            <textarea
+                                wire:model="expectedParticipants"
+                                rows="2"
+                                placeholder="Enter expected participants"
                                 required
                                 class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-600 dark:bg-[#202E26] dark:text-white"
-                            />
-
-                            @error('progress')
-                                <p class="mt-1 text-sm text-red-500">{{ $message }}</p>
-                            @enderror
-                        </div>
-
-                        <!-- Actual Start Date -->
-                        <div>
-                            <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-                                Actual Start Date *
-                            </label>
-
-                            <input
-                                type="date"
-                                wire:model="actualStartDate"
-                                required
-                                class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-600 dark:bg-[#202E26] dark:text-white"
-                            />
-
-                            @error('actualStartDate')
-                                <p class="mt-1 text-sm text-red-500">{{ $message }}</p>
-                            @enderror
-                        </div>
-
-                        <!-- Actual End Date -->
-                        <div>
-                            <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-                                Actual End Date
-                            </label>
-
-                            <input
-                                type="date"
-                                wire:model="actualEndDate"
-                                class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-600 dark:bg-[#202E26] dark:text-white"
-                            />
-
-                            @error('actualEndDate')
-                                <p class="mt-1 text-sm text-red-500">{{ $message }}</p>
-                            @enderror
-                        </div>
-
-                        <!-- Status -->
-                        <div>
-                            <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
-                                Status *
-                            </label>
-
-                            <select
-                                wire:model.live="status"
-                                required
-                                class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-600 dark:bg-[#202E26] dark:text-white"
-                            >
-                                <option value="">Select Status</option>
-                                <option value="plan">Plan</option>
-                                <option value="in_progress">In Progress</option>
-                                <option value="completed">Completed</option>
-                            </select>
-
-                            @error('status')
-                                <p class="mt-1 text-sm text-red-500">{{ $message }}</p>
-                            @enderror
-                        </div>
-
-                </div>
-                
-                {{-- Activity History --}}
-                @if ($editingActivityId)
-                    <div
-                        class="mt-6 border-t border-[#E8EFEB] pt-6 dark:border-[#35483E]"
-                        x-data="{ showAllHistory: false }"
-                    >
-                        <div class="mb-4 flex items-center justify-between">
-                            <h3 class="text-sm font-bold uppercase tracking-wider text-[#527565]">
-                                Change Log Activity
-                            </h3>
-
-                            @if (($editingActivity?->activities?->count() ?? 0) > 1)
-                                <button
-                                    type="button"
-                                    @click="showAllHistory = !showAllHistory"
-                                    class="text-xs font-semibold text-[#386B59] hover:underline dark:text-[#B9E4C9]"
+                            ></textarea>
+                                @error('expectedParticipants')
+                                    <p class="mt-1 text-sm text-red-500">{{ $message }}</p>
+                                @enderror
+                            </div>
+                            <!-- Duration -->
+                            <div>
+                                <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                                    Duration (Days) *
+                                </label>
+                                <input
+                                    type="number"
+                                    wire:model="durationDays"
+                                    min="0.5"
+                                    step="0.5"
+                                    placeholder="e.g. 7"
+                                    required
+                                    class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-600 dark:bg-[#202E26] dark:text-white"
+                                />
+                                @error('durationDays')
+                                    <p class="mt-1 text-sm text-red-500">{{ $message }}</p>
+                                @enderror
+                            </div>
+                            <!-- Progress -->
+                            <div>
+                                <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                                    Progress (%) *
+                                </label>
+                                <input
+                                    type="number"
+                                    wire:model.live="progress"
+                                    wire:change="checkProgress($event.target.value)"
+                                    min="0"
+                                    max="100"
+                                    required
+                                    class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-600 dark:bg-[#202E26] dark:text-white"
+                                />
+                                @error('progress')
+                                    <p class="mt-1 text-sm text-red-500">{{ $message }}</p>
+                                @enderror
+                            </div>
+                            <!-- Actual Start Date -->
+                            <div>
+                                <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                                    Actual Start Date *
+                                </label>
+                                <input
+                                    type="date"
+                                    wire:model="actualStartDate"
+                                    required
+                                    class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-600 dark:bg-[#202E26] dark:text-white"
+                                />
+                                @error('actualStartDate')
+                                    <p class="mt-1 text-sm text-red-500">{{ $message }}</p>
+                                @enderror
+                            </div>
+                            <!-- Actual End Date -->
+                            <div>
+                                <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                                    Actual End Date
+                                </label>
+                                <input
+                                    type="date"
+                                    wire:model="actualEndDate"
+                                    class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-600 dark:bg-[#202E26] dark:text-white"
+                                />
+                                @error('actualEndDate')
+                                    <p class="mt-1 text-sm text-red-500">{{ $message }}</p>
+                                @enderror
+                            </div>
+                            <!-- Status -->
+                            <div>
+                                <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                                    Status *
+                                </label>
+                                <select
+                                    wire:model.live="status"
+                                    required
+                                    class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-600 dark:bg-[#202E26] dark:text-white"
                                 >
-                                    <span x-show="!showAllHistory">View History</span>
-                                    <span x-show="showAllHistory">Show Latest Only</span>
-                                </button>
-                            @endif
-                        </div>
-
-                        <div class="space-y-3">
-                            @forelse (($editingActivity?->activities ?? collect())->sortByDesc('created_at')->values() as $index => $history)
-                                <div
-                                    x-show="showAllHistory || {{ $index }} === 0"
-                                    class="rounded-xl border border-[#E1EBE5] bg-[#F8FAF9] p-4 dark:border-[#45594E] dark:bg-[#192820]"
-                                >
-                                    <div class="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
-                                        <p class="text-sm font-semibold">
-                                            {{ ucwords(str_replace('_', ' ', $history->activity_type)) }}
+                                    <option value="">Select Status</option>
+                                    <option value="plan">Plan</option>
+                                    <option value="in_progress">In Progress</option>
+                                    <option value="completed">Completed</option>
+                                </select>
+                                @error('status')
+                                    <p class="mt-1 text-sm text-red-500">{{ $message }}</p>
+                                @enderror
+                            </div>
+                    </div>
+                    {{-- Activity History --}}
+                    @if ($editingActivityId)
+                        <div
+                            class="mt-6 border-t border-[#E8EFEB] pt-6 dark:border-[#35483E]"
+                            x-data="{ showAllHistory: false }"
+                        >
+                            <div class="mb-4 flex items-center justify-between">
+                                <h3 class="text-sm font-bold uppercase tracking-wider text-[#527565]">
+                                    Change Log Activity
+                                </h3>
+                                @if (($editingActivity?->activities?->count() ?? 0) > 1)
+                                    <button
+                                        type="button"
+                                        @click="showAllHistory = !showAllHistory"
+                                        class="text-xs font-semibold text-[#386B59] hover:underline dark:text-[#B9E4C9]"
+                                    >
+                                        <span x-show="!showAllHistory">View History</span>
+                                        <span x-show="showAllHistory">Show Latest Only</span>
+                                    </button>
+                                @endif
+                            </div>
+                            <div class="space-y-3">
+                                @forelse (($editingActivity?->activities ?? collect())->sortByDesc('created_at')->values() as $index => $history)
+                                    <div
+                                        x-show="showAllHistory || {{ $index }} === 0"
+                                        class="rounded-xl border border-[#E1EBE5] bg-[#F8FAF9] p-4 dark:border-[#45594E] dark:bg-[#192820]"
+                                    >
+                                        <div class="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+                                            <p class="text-sm font-semibold">
+                                                {{ ucwords(str_replace('_', ' ', $history->activity_type)) }}
+                                            </p>
+                                            <p class="text-xs text-[#829188]">
+                                                {{ $history->created_at?->format('d M Y, h:i A') }}
+                                            </p>
+                                        </div>
+                                        <p class="mt-1 text-sm text-[#52665A] dark:text-[#C3D2C8]">
+                                            {{ $history->description ?? 'Record updated.' }}
                                         </p>
-
-                                        <p class="text-xs text-[#829188]">
-                                            {{ $history->created_at?->format('d M Y, h:i A') }}
+                                        @php
+                                            $before = $history->changes['before'] ?? [];
+                                            $after = $history->changes['after'] ?? [];
+                                        @endphp
+                                        @if ($after)
+                                            <div class="mt-3 space-y-2">
+                                                @foreach ($after as $field => $newValue)
+                                                    @php
+                                                        $oldValue = $before[$field] ?? null;
+                                                        $fieldLabel = ucwords(str_replace('_', ' ', $field));
+                                                        $displayValue = function ($value) use ($field) {
+                                                            if (is_array($value)) {
+                                                                return json_encode($value);
+                                                            }
+                                                            if (str_contains($field, 'date') && !empty($value) && $value !== '???' && $value !== '-') {
+                                                                try {
+                                                                    return \Carbon\Carbon::parse($value)->format('d-m-Y');
+                                                                } catch (\Exception $e) {
+                                                                    return (string) $value;
+                                                                }
+                                                            }
+                                                            return match ($value) {
+                                                                'plan' => 'Plan',
+                                                                'in_progress' => 'In Progress',
+                                                                'completed' => 'Completed',
+                                                                default => $value === null ? 'Empty' : (string) $value,
+                                                            };
+                                                        };
+                                                    @endphp
+                                                    @if ($oldValue != $newValue)
+                                                        <div class="rounded-lg bg-white px-3 py-2 text-xs dark:bg-[#22332B]">
+                                                            <p class="font-semibold text-[#52665A] dark:text-[#C3D2C8]">
+                                                                {{ $fieldLabel }}
+                                                            </p>
+                                                            <p class="mt-1 text-[#829188]">
+                                                                {{ $displayValue($oldValue) }}
+                                                                <span class="mx-1">to</span>
+                                                                <span class="font-semibold text-[#386B59] dark:text-[#B9E4C9]">
+                                                                    {{ $displayValue($newValue) }}
+                                                                </span>
+                                                            </p>
+                                                        </div>
+                                                    @endif
+                                                @endforeach
+                                            </div>
+                                        @endif
+                                        <p class="mt-3 text-xs text-[#829188]">
+                                            By: {{ $history->user?->name ?? 'System / unavailable user' }}
                                         </p>
                                     </div>
-
-                                    <p class="mt-1 text-sm text-[#52665A] dark:text-[#C3D2C8]">
-                                        {{ $history->description ?? 'Record updated.' }}
+                                @empty
+                                    <p class="text-sm text-gray-400">
+                                        No activity history recorded yet.
                                     </p>
-
-                                    @php
-                                        $before = $history->changes['before'] ?? [];
-                                        $after = $history->changes['after'] ?? [];
-                                    @endphp
-
-                                    @if ($after)
-                                        <div class="mt-3 space-y-2">
-                                            @foreach ($after as $field => $newValue)
-                                                @php
-                                                    $oldValue = $before[$field] ?? null;
-                                                    $fieldLabel = ucwords(str_replace('_', ' ', $field));
-
-                                                    $displayValue = function ($value) use ($field) {
-                                                        if (is_array($value)) {
-                                                            return json_encode($value);
-                                                        }
-
-                                                        if (str_contains($field, 'date') && !empty($value)) {
-                                                            return \Carbon\Carbon::parse($value)->format('d-m-Y');
-                                                        }
-
-                                                        return match ($value) {
-                                                            'plan' => 'Plan',
-                                                            'in_progress' => 'In Progress',
-                                                            'completed' => 'Completed',
-                                                            default => $value === null ? 'Empty' : (string) $value,
-                                                        };
-                                                    };
-                                                @endphp
-
-                                                @if ($oldValue != $newValue)
-                                                    <div class="rounded-lg bg-white px-3 py-2 text-xs dark:bg-[#22332B]">
-                                                        <p class="font-semibold text-[#52665A] dark:text-[#C3D2C8]">
-                                                            {{ $fieldLabel }}
-                                                        </p>
-
-                                                        <p class="mt-1 text-[#829188]">
-                                                            {{ $displayValue($oldValue) }}
-                                                            <span class="mx-1">to</span>
-                                                            <span class="font-semibold text-[#386B59] dark:text-[#B9E4C9]">
-                                                                {{ $displayValue($newValue) }}
-                                                            </span>
-                                                        </p>
-                                                    </div>
-                                                @endif
-                                            @endforeach
-                                        </div>
-                                    @endif
-
-                                    <p class="mt-3 text-xs text-[#829188]">
-                                        By: {{ $history->user?->name ?? 'System / unavailable user' }}
-                                    </p>
-                                </div>
-                            @empty
-                                <p class="text-sm text-gray-400">
-                                    No activity history recorded yet.
-                                </p>
-                            @endforelse
+                                @endforelse
+                            </div>
                         </div>
+                    @endif
+                    {{-- Form Actions --}}
+                    <div class="mt-6 flex items-center justify-end gap-2 border-t border-gray-200 pt-4 dark:border-gray-700">
+                        <button
+                            type="button"
+                            wire:click="$set('showForm', false)"
+                            class="inline-flex h-10 items-center justify-center rounded-lg border border-gray-300 bg-white px-4 text-sm font-medium text-gray-700 transition hover:bg-gray-100 dark:border-gray-600 dark:bg-[#202E26] dark:text-gray-300 dark:hover:bg-[#304438]"
+                        >
+                            Cancel
+                        </button>
+                        <button
+                            type="submit"
+                            wire:loading.attr="disabled"
+                            wire:target="saveActivity,updateActivity"
+                            class="inline-flex h-10 items-center justify-center rounded-lg bg-[#286B57] px-5 text-sm font-semibold text-white shadow-sm transition hover:bg-[#205642] disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                            <span wire:loading.remove wire:target="saveActivity,updateActivity">
+                                {{ $editingActivityId ? 'Update Activity' : 'Save Activity' }}
+                            </span>
+                            <span wire:loading wire:target="saveActivity,updateActivity">
+                                Saving...
+                            </span>
+                        </button>
                     </div>
-                @endif
-
-                {{-- Form Actions --}}
-                <div class="mt-6 flex items-center justify-end gap-2 border-t border-gray-200 pt-4 dark:border-gray-700">
-
-                    <button
-                        type="button"
-                        wire:click="$set('showForm', false)"
-                        class="inline-flex h-10 items-center justify-center rounded-lg border border-gray-300 bg-white px-4 text-sm font-medium text-gray-700 transition hover:bg-gray-100 dark:border-gray-600 dark:bg-[#202E26] dark:text-gray-300 dark:hover:bg-[#304438]"
-                    >
-                        Cancel
-                    </button>
-
-                    <button
-                        type="submit"
-                        wire:loading.attr="disabled"
-                        wire:target="updatePhase"
-                        class="inline-flex h-10 items-center justify-center rounded-lg bg-[#286B57] px-5 text-sm font-semibold text-white shadow-sm transition hover:bg-[#205642] disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                        <span wire:loading.remove wire:target="updatePhase">
-                            Update Phase
-                        </span>
-
-                        <span wire:loading wire:target="updatePhase">
-                            Saving...
-                        </span>
-                    </button>
-
-                </div>
-
+                </form>
             </div>
         </div>
     @endif
-
-    {{-- PHASE EDIT FORM --}}
+    {{-- PHASE FORM --}}
     @if ($showPhaseForm)
         <div class="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/50 p-4">
             <div class="w-full max-w-xl rounded-xl border border-gray-200 bg-white p-6 shadow-xl dark:border-gray-700 dark:bg-[#1B2A21]">
-
                 <h2 class="text-lg font-bold text-gray-900 dark:text-white">
-                    Edit Phase
+                    {{ $editingPhaseId ? 'Edit Phase' : 'Add Phase' }}
                 </h2>
-
-                <form wire:submit.prevent="updatePhase">
-
+                <form wire:submit.prevent="{{ $editingPhaseId ? 'updatePhase' : 'savePhase' }}">
                     <div class="mt-5 flex flex-col gap-4">
-
-                        {{-- Phase No. --}}
                         <div>
                             <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
                                 No.
@@ -2093,16 +2142,13 @@ new class extends Component
                             <input
                                 type="text"
                                 wire:model="phaseScheduleNo"
-                                class="w-full rounded-lg border border-gray-300 bg-gray-50 px-4 py-3 text-sm text-gray-800 shadow-sm transition focus:border-[#286B57] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#286B57]/20 dark:border-gray-600 dark:bg-[#202E26] dark:text-white dark:focus:bg-[#26382D]"
+                                class="w-full rounded-lg border border-gray-300 bg-gray-50 px-4 py-3 text-sm dark:border-gray-600 dark:bg-[#202E26] dark:text-white"
                                 placeholder="Enter phase number"
                             />
-
                             @error('phaseScheduleNo')
                                 <p class="mt-1 text-sm text-red-600">{{ $message }}</p>
                             @enderror
                         </div>
-
-                        {{-- Phase Name --}}
                         <div>
                             <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
                                 Phase Name *
@@ -2112,22 +2158,18 @@ new class extends Component
                                 type="text"
                                 wire:model="phaseName"
                                 required
-                                class="w-full rounded-lg border border-gray-300 bg-gray-50 px-4 py-3 text-sm text-gray-800 shadow-sm transition focus:border-[#286B57] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#286B57]/20 dark:border-gray-600 dark:bg-[#202E26] dark:text-white dark:focus:bg-[#26382D]"
+                                class="w-full rounded-lg border border-gray-300 bg-gray-50 px-4 py-3 text-sm dark:border-gray-600 dark:bg-[#202E26] dark:text-white"
                                 placeholder="Enter phase name"
                             />
-
                             @error('phaseName')
                                 <p class="mt-1 text-sm text-red-600">{{ $message }}</p>
                             @enderror
                         </div>
-
-                        {{-- Form Actions --}}
                         <div class="mt-6 flex justify-end gap-3 border-t border-gray-200 pt-5 dark:border-gray-700">
-
                             <button
                                 type="button"
                                 wire:click="$set('showPhaseForm', false)"
-                                class="rounded-lg border border-gray-300 bg-white px-6 py-3 text-sm font-semibold text-gray-700 shadow-sm transition hover:border-gray-400 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-gray-300 dark:border-gray-600 dark:bg-[#202E26] dark:text-gray-200 dark:hover:bg-[#304438]"
+                                class="rounded-lg border border-gray-300 bg-white px-6 py-3 text-sm font-semibold text-gray-700 transition hover:border-gray-400 hover:bg-gray-50 dark:border-gray-600 dark:bg-[#202E26] dark:text-gray-200 dark:hover:bg-[#304438]"
                             >
                                 Cancel
                             </button>
@@ -2135,23 +2177,20 @@ new class extends Component
                             <button
                                 type="submit"
                                 wire:loading.attr="disabled"
-                                wire:target="updatePhase"
-                                class="rounded-lg bg-[#286B57] px-6 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-[#205642] focus:outline-none focus:ring-2 focus:ring-[#286B57]/30 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:focus:ring-offset-[#1B2A21]"
+                                wire:target="savePhase,updatePhase"
+                                class="rounded-lg bg-[#286B57] px-6 py-3 text-sm font-semibold text-white transition hover:bg-[#205642] disabled:opacity-50"
                             >
-                                <span wire:loading.remove wire:target="updatePhase">
-                                    Update Phase
+                                <span wire:loading.remove wire:target="savePhase,updatePhase">
+                                    {{ $editingPhaseId ? 'Update Phase' : 'Save Phase' }}
                                 </span>
-
-                                <span wire:loading wire:target="updatePhase">
+                                <span wire:loading wire:target="savePhase,updatePhase">
                                     Saving...
                                 </span>
                             </button>
-
+                        </div>
                     </div>
                 </form>
             </div>
         </div>
     @endif
-
-    </div>
 </div>

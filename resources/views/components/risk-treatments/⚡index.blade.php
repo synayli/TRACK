@@ -3,6 +3,7 @@
 use App\Models\RiskTreatment;
 use App\Models\RiskTreatmentActivity;
 use App\Models\User;
+use App\Models\Company;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
@@ -20,6 +21,44 @@ new class extends Component
     public string $search = '';
     public string $levelFilter = '';
     public string $statusFilter = '';
+
+    public ?int $selectedCompanyId = null;
+
+    public function mount(): void
+    {
+        $this->selectedCompanyId = auth()->user()->company_id;
+    }
+
+    public function updatedSelectedCompanyId(): void
+    {
+        if (! auth()->user()->isSuperAdmin()) {
+            $this->selectedCompanyId = auth()->user()->company_id;
+            return;
+        }
+
+        $companyExists = Company::where('is_active', true)
+            ->whereKey($this->selectedCompanyId)
+            ->exists();
+
+        if (! $companyExists) {
+            $this->selectedCompanyId = auth()->user()->company_id;
+        }
+
+        $this->resetPage();
+    }
+
+    private function companyId(): int
+    {
+        $user = auth()->user();
+
+        if ($user->isSuperAdmin()) {
+            return Company::where('is_active', true)
+                ->whereKey($this->selectedCompanyId)
+                ->value('id') ?? (int) $user->company_id;
+        }
+
+        return (int) $user->company_id;
+    }
 
     public bool $showCreateModal = false;
     public bool $showEditModal = false;
@@ -232,7 +271,7 @@ new class extends Component
         $validated = $this->validate($this->validationRules());
         $validated['revised_target_date'] = $validated['revised_target_date'] ?: null;
 
-        $validated['company_id'] = auth()->user()->company_id;
+        $validated['company_id'] = $this->companyId();
 
         DB::transaction(function () use ($validated) {
             $risk = RiskTreatment::create($validated);
@@ -262,7 +301,7 @@ new class extends Component
             'evidence.uploader',
             'activities.user',
         ])
-            ->where('company_id', auth()->user()->company_id)
+            ->where('company_id', $this->companyId())
             ->findOrFail($id);
 
         $this->editingRiskId = $risk->id;
@@ -298,7 +337,7 @@ new class extends Component
         $validated['revised_target_date'] = $validated['revised_target_date'] ?: null;
         $validated['assigned_to'] = null;
 
-        $risk = RiskTreatment::where('company_id', auth()->user()->company_id)
+        $risk = RiskTreatment::where('company_id', $this->companyId())
             ->findOrFail($this->editingRiskId);
 
         $oldValues = $risk->only(array_keys($validated));
@@ -352,7 +391,7 @@ new class extends Component
             abort(422, 'Invalid implementation status.');
         }
 
-        $risk = RiskTreatment::where('company_id', auth()->user()->company_id)
+        $risk = RiskTreatment::where('company_id', $this->companyId())
             ->findOrFail($id);
 
         $oldValues = [
@@ -406,7 +445,7 @@ new class extends Component
             abort(422, 'Progress must be a whole number between 0 and 100.');
         }
 
-        $risk = RiskTreatment::where('company_id', auth()->user()->company_id)
+        $risk = RiskTreatment::where('company_id', $this->companyId())
             ->findOrFail($id);
 
         $oldValues = [
@@ -462,7 +501,7 @@ new class extends Component
             abort(422, 'Invalid residual risk level.');
         }
 
-        $risk = RiskTreatment::where('company_id', auth()->user()->company_id)
+        $risk = RiskTreatment::where('company_id', $this->companyId())
             ->findOrFail($id);
 
         $oldValue = $risk->residual_risk;
@@ -492,7 +531,7 @@ new class extends Component
 
     public function deleteRisk(int $id): void
     {
-        $risk = RiskTreatment::where('company_id', auth()->user()->company_id)
+        $risk = RiskTreatment::where('company_id', $this->companyId())
             ->with('evidence')
             ->findOrFail($id);
 
@@ -514,7 +553,7 @@ new class extends Component
 
     public function deleteEvidence(int $evidenceId): void
     {
-        $risk = RiskTreatment::where('company_id', auth()->user()->company_id)
+        $risk = RiskTreatment::where('company_id', $this->companyId())
             ->findOrFail($this->editingRiskId);
 
         $evidence = \App\Models\RiskTreatmentEvidence::query()
@@ -604,7 +643,7 @@ new class extends Component
                 return;
             }
 
-            $companyId = auth()->user()->company_id;
+            $companyId = $this->companyId();
 
             $companyUsers = User::query()
                 ->where('company_id', $companyId)
@@ -823,10 +862,12 @@ new class extends Component
                     $data['remarks'],
                 ]);
 
+                $isDuplicate = false;
+
                 if (isset($existingEntries[$duplicateKey])) {
-                    $errors[] = 'This entry already exists in TRACK. All importable columns match an existing record.';
+                    $isDuplicate = true;
                 } elseif (isset($seenEntries[$duplicateKey])) {
-                    $errors[] = 'This entry duplicates another row in the uploaded file (row '.$seenEntries[$duplicateKey].').';
+                    $isDuplicate = true;
                 } else {
                     $seenEntries[$duplicateKey] = $excelRow;
                 }
@@ -834,6 +875,7 @@ new class extends Component
                 $data['company_id'] = $companyId;
 
                 $this->importPreview[] = [
+                    'duplicate' => $isDuplicate,
                     'excel_row' => $excelRow,
                     'data' => $data,
                     'risk_id' => $data['risk_id'],
@@ -846,6 +888,7 @@ new class extends Component
             }
 
             $this->importErrors = collect($this->importPreview)
+                ->filter(fn ($row) => ! $row['duplicate'])
                 ->flatMap(fn ($row) => array_map(
                     fn ($error) => 'Row '.$row['excel_row'].': '.$error,
                     $row['errors']
@@ -854,7 +897,9 @@ new class extends Component
                 ->all();
 
             $this->importPreviewReady = true;
+
         } catch (\Throwable $e) {
+
             $this->importErrors = [
                 'Unable to read the Excel file: '.$e->getMessage(),
             ];
@@ -872,12 +917,19 @@ new class extends Component
             return;
         }
 
-        $companyId = auth()->user()->company_id;
+        $companyId = $this->companyId();
         $importedCount = 0;
+        $skippedCount = 0;
 
         try {
-            DB::transaction(function () use ($companyId, &$importedCount) {
+            DB::transaction(function () use ($companyId, &$importedCount, &$skippedCount) {
                 foreach ($this->importPreview as $row) {
+                    // Skip records that already exist or duplicate another uploaded row.
+                    if ($row['duplicate']) {
+                        $skippedCount++;
+                        continue;
+                    }
+
                     if (! $row['valid']) {
                         throw new \RuntimeException('An invalid row was found. Import cancelled.');
                     }
@@ -909,8 +961,9 @@ new class extends Component
             );
         } catch (\Throwable $e) {
             session()->flash(
-                'error',
-                'Import failed. No records were imported. Please check the file and try again.'
+                'success',
+                $importedCount.' risk treatment record(s) imported successfully. '
+                .$skippedCount.' duplicate(s) skipped.'
             );
         }
     }
@@ -918,7 +971,7 @@ new class extends Component
     public function exportExcel()
     {
         $risks = RiskTreatment::query()
-            ->where('company_id', auth()->user()->company_id)
+            ->where('company_id', $this->companyId())
             ->exists();
 
         if (! $risks) {
@@ -927,9 +980,11 @@ new class extends Component
             return null;
         }
 
-        $path = RiskTreatmentExport::generateExcel();
+        $companyId = $this->companyId();
 
-        $companyName = auth()->user()->company->name ?? 'Company';
+        $companyName = Company::find($companyId)?->name ?? 'Company';
+
+        $path = RiskTreatmentExport::generateExcel($companyId);
 
         $safeCompanyName = preg_replace('/[^A-Za-z0-9_-]+/', '_', trim($companyName));
 
@@ -943,7 +998,7 @@ new class extends Component
     public function with(): array
     {
         $query = RiskTreatment::query()
-            ->where('company_id', auth()->user()->company_id)
+            ->where('company_id', $this->companyId())
             ->with(['assignee'])
             ->when($this->search, function ($query) {
                 $query->where(function ($q) {
@@ -980,7 +1035,7 @@ new class extends Component
         $risks = $query->orderBy('id', 'asc')->paginate(10);
 
         $allRisks = RiskTreatment::query()
-            ->where('company_id', auth()->user()->company_id);
+            ->where('company_id', $this->companyId());
 
         // Define the four summary statistics for each risk level.
         $riskLevelSummary = function (string $level) use ($allRisks): array {
@@ -1012,9 +1067,13 @@ new class extends Component
         $mediumSummary = $riskLevelSummary('medium');
 
         return [
+            'companies' => auth()->user()->isSuperAdmin()
+                ? Company::where('is_active', true)->orderBy('name')->get()
+                : collect(),
+
             'risks' => $risks,
 
-            'staff' => User::where('company_id', auth()->user()->company_id)
+            'staff' => User::where('company_id', $this->companyId())
                 ->orderBy('name')
                 ->get(),
 
@@ -1100,6 +1159,25 @@ new class extends Component
                 <p class="mt-2 text-sm text-[#829188] dark:text-[#A4B5AB]">
                     Identify, monitor and manage risks and their treatment actions.
                 </p>
+
+                @if (auth()->user()->isSuperAdmin())
+                    <div class="mt-4 max-w-xs">
+                        <label for="selectedCompanyId"
+                            class="mb-2 block text-sm font-semibold text-[#263B33] dark:text-[#E4EEE8]">
+                            Viewing Company
+                        </label>
+
+                        <select id="selectedCompanyId"
+                            wire:model.live="selectedCompanyId"
+                            class="w-full rounded-xl border border-[#DCE9E1] bg-white px-4 py-3 text-sm text-[#263B33] shadow-sm focus:border-[#286B57] focus:ring-[#286B57] dark:border-[#35483E] dark:bg-[#22332B] dark:text-white">
+                            @foreach ($companies as $company)
+                                <option value="{{ $company->id }}">
+                                    {{ $company->name }}
+                                </option>
+                            @endforeach
+                        </select>
+                    </div>
+                @endif
             </div>
 
             <div class="flex flex-wrap items-center gap-3">
@@ -1792,11 +1870,6 @@ new class extends Component
                             <h3 class="mb-4 text-sm font-bold uppercase tracking-wider text-[#527565]">Implementation Details</h3>
 
                             <div class="space-y-4">
-                                <div>
-                                    <label class="mb-2 block text-sm font-semibold">Treatment Action *</label>
-                                    <textarea wire:model="treatment_action" rows="3" required class="{{ $fieldClass }}"></textarea>
-                                    @error('treatment_action') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
-                                </div>
 
                                 <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
                                     <div>
@@ -2033,11 +2106,6 @@ new class extends Component
                                 <h3 class="mb-4 text-sm font-bold uppercase tracking-wider text-[#527565]">Implementation Details</h3>
 
                             <div class="space-y-4">
-                                <div>
-                                    <label class="mb-2 block text-sm font-semibold">Treatment Action</label>
-                                    <textarea wire:model="treatment_action" rows="3" required class="{{ $fieldClass }}"></textarea>
-                                    @error('treatment_action') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
-                                </div>
 
                                 <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
                                     <div>
@@ -2383,8 +2451,10 @@ new class extends Component
                                     <h3 class="font-bold">Import Preview</h3>
 
                                     <p class="text-sm text-[#52665A] dark:text-[#C3D2C8]">
-                                        {{ collect($importPreview)->where('valid', true)->count() }}
+                                        {{ collect($importPreview)->where('valid', true)->where('duplicate', false)->count() }}
                                         valid /
+                                        {{ collect($importPreview)->where('duplicate', true)->count() }}
+                                        duplicates skipped /
                                         {{ count($importPreview) }} total rows
                                     </p>
                                 </div>
@@ -2415,7 +2485,9 @@ new class extends Component
                                                         {{ $row['owner_name'] ?: 'Unassigned' }}
                                                     </td>
                                                     <td class="px-3 py-3">
-                                                        @if ($row['valid'])
+                                                        @if ($row['duplicate'])
+                                                            <span class="font-semibold text-amber-600">Duplicate – Skip</span>
+                                                        @elseif ($row['valid'])
                                                             <span class="font-semibold text-[#286B57]">Valid</span>
                                                         @else
                                                             <span class="font-semibold text-red-600">Has Errors</span>

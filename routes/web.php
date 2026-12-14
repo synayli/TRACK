@@ -3,6 +3,7 @@
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\RiskTreatmentEvidenceController;
 use App\Http\Controllers\ProjectActivityEvidenceController;
+use App\Http\Controllers\ProfilePhotoController;
 
 Route::get('/', function () {
     return auth()->check()
@@ -13,6 +14,10 @@ Route::get('/', function () {
 Route::middleware(['auth', 'force-password-change', 'verified'])->group(function () {
     Route::livewire('dashboard', 'dashboard.index')->name('dashboard');
 });
+
+Route::get('/profile-photo', [ProfilePhotoController::class, 'show'])
+    ->middleware(['auth', 'force-password-change'])
+    ->name('profile-photo.show');
 
 require __DIR__.'/settings.php';
 

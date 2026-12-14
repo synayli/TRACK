@@ -4,6 +4,7 @@ use App\Exports\AuditFindingExport;
 use App\Imports\AuditFindingImport;
 use App\Models\AuditFinding;
 use App\Models\AuditFindingActivity;
+use App\Models\Company;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
@@ -20,6 +21,62 @@ new class extends Component
     public string $categoryFilter = 'all';
     public string $auditTypeFilter = 'all';
     public string $statusFilter = 'all';
+
+    public ?int $selectedCompanyId = null;
+
+    public $companies = [];
+
+    public function mount(): void
+    {
+        $this->selectedCompanyId = auth()->user()->company_id;
+
+        $this->companies = auth()->user()->isSuperAdmin()
+            ? Company::where('is_active', true)->orderBy('name')->get()
+            : collect();
+    }
+
+    public function updatedSelectedCompanyId(): void
+    {
+        if (! auth()->user()->isSuperAdmin()) {
+            $this->selectedCompanyId = auth()->user()->company_id;
+            return;
+        }
+
+        $companyExists = Company::where('is_active', true)
+            ->whereKey($this->selectedCompanyId)
+            ->exists();
+
+        if (! $companyExists) {
+            $this->selectedCompanyId = auth()->user()->company_id;
+        }
+
+        $this->resetPage();
+
+        $this->selectedAuditType = null;
+        $this->auditTypeFilter = 'all';
+        $this->categoryFilter = 'all';
+        $this->statusFilter = 'all';
+        $this->search = '';
+
+        $this->resetFormFields();
+        $this->showForm = false;
+        $this->viewingFindingId = null;
+
+        $this->cancelImport();
+    }
+
+    private function companyId(): int
+    {
+        $user = auth()->user();
+
+        if ($user->isSuperAdmin()) {
+            return Company::where('is_active', true)
+                ->whereKey($this->selectedCompanyId)
+                ->value('id') ?? (int) $user->company_id;
+        }
+
+        return (int) $user->company_id;
+    }
 
     public $selectedAuditType = null;
 
@@ -209,7 +266,7 @@ new class extends Component
 
                     // Create the finding.
                     $finding = AuditFinding::create([
-                        'company_id' => auth()->user()->company_id,
+                        'company_id' => $this->companyId(),
                         'audit_type' => $this->selectedAuditType,
                         'auditor' => $row['auditor'] ?: null,
                         'finding_category' => $row['category'],
@@ -319,7 +376,7 @@ new class extends Component
             'correctives',
             'assignees',
         ])
-            ->where('company_id', auth()->user()->company_id)
+            ->where('company_id', $this->companyId())
             ->when($this->categoryFilter !== 'all', function ($query) {
                 $query->where('finding_category', $this->categoryFilter);
             })
@@ -351,20 +408,20 @@ new class extends Component
     {
         $findings = $this->findings;
 
+        $companyName = Company::find($this->companyId())?->name ?? 'Company';
+
         if ($this->auditTypeFilter === 'all') {
-                    $path = AuditFindingExport::generateZip($findings);
+            $path = AuditFindingExport::generateZip($findings, $companyName);
 
             return response()
-                ->download($path, 'Audit Findings Reports.zip')
+                ->download($path, "Audit Findings Reports - {$companyName}.zip")
                 ->deleteFileAfterSend(true);
         }
 
         $path = AuditFindingExport::generateExcel(
-                $this->auditTypeFilter,
-                $findings
+            $this->auditTypeFilter,
+            $findings
         );
-
-        $companyName = auth()->user()->company?->name ?? 'Company';
 
         $auditName = $this->auditTypeFilter === 'internal'
             ? 'Internal Audit Findings'
@@ -376,7 +433,7 @@ new class extends Component
             ->download($path, $filename)
             ->deleteFileAfterSend(true);
     }
-        
+
     public function overallProgress(AuditFinding $finding): int
     {
         if ($finding->actions->isEmpty()) {
@@ -448,7 +505,7 @@ new class extends Component
     public function getAuditTypeCountsProperty(): array
     {
         $query = AuditFinding::query()
-            ->where('company_id', auth()->user()->company_id);
+            ->where('company_id', $this->companyId());
 
         return [
             'internal' => (clone $query)
@@ -460,11 +517,11 @@ new class extends Component
                 ->count(),
         ];
     }
-    
+
     public function getSummaryProperty(): array
     {
         $findings = AuditFinding::with('actions')
-            ->where('company_id', auth()->user()->company_id)
+            ->where('company_id', $this->companyId())
             ->when($this->selectedAuditType, function ($query) {
                 $query->where('audit_type', $this->selectedAuditType);
             })
@@ -523,7 +580,7 @@ new class extends Component
                 ->orderByDesc('created_at')
                 ->orderByDesc('id'),
         ])
-            ->where('company_id', auth()->user()->company_id)
+            ->where('company_id', $this->companyId())
             ->findOrFail($this->viewingFindingId);
     }
 
@@ -535,6 +592,9 @@ new class extends Component
 
         return \App\Models\AuditFindingActivity::with(['user', 'action'])
             ->where('audit_finding_id', $this->editingFindingId)
+            ->whereHas('finding', function ($query) {
+                $query->where('company_id', $this->companyId());
+            })
             ->orderByDesc('created_at')
             ->orderByDesc('id')
             ->get();
@@ -594,7 +654,7 @@ new class extends Component
                 ->orderByDesc('created_at')
                 ->orderByDesc('id'),
         ])
-            ->where('company_id', auth()->user()->company_id)
+            ->where('company_id', $this->companyId())
     ->findOrFail($id);
 
         $this->editingFindingId = $finding->id;
@@ -754,7 +814,8 @@ new class extends Component
     // Open the tracking form for one Action Plan.
     public function editActionTracking(int $actionId): void
     {
-        $finding = AuditFinding::findOrFail($this->viewingFindingId);
+        $finding = AuditFinding::where('company_id', $this->companyId())
+            ->findOrFail($this->viewingFindingId);
         $action = $finding->actions()->findOrFail($actionId);
 
         $this->trackingActionId = $action->id;
@@ -805,7 +866,8 @@ new class extends Component
             'trackingRemarks' => ['nullable', 'string'],
         ]);
 
-        $finding = AuditFinding::findOrFail($this->viewingFindingId);
+        $finding = AuditFinding::where('company_id', $this->companyId())
+            ->findOrFail($this->viewingFindingId);
         $action = $finding->actions()->findOrFail($this->trackingActionId);
 
         $changes = [];
@@ -888,7 +950,7 @@ new class extends Component
             abort(422, 'Progress must be a whole number between 0 and 100.');
         }
 
-        $finding = AuditFinding::where('company_id', auth()->user()->company_id)
+        $finding = AuditFinding::where('company_id', $this->companyId())
             ->findOrFail($findingId);
 
         $action = $finding->actions()->findOrFail($id);
@@ -957,7 +1019,7 @@ new class extends Component
             abort(422, 'Invalid implementation status.');
         }
 
-        $finding = AuditFinding::where('company_id', auth()->user()->company_id)
+        $finding = AuditFinding::where('company_id', $this->companyId())
             ->findOrFail($findingId);
 
         $action = $finding->actions()->findOrFail($id);
@@ -1061,7 +1123,7 @@ new class extends Component
 
             if ($this->editingFindingId) {
                 $finding = AuditFinding::with('actions')
-                    ->where('company_id', auth()->user()->company_id)
+                    ->where('company_id', $this->companyId())
                     ->findOrFail($this->editingFindingId);
 
                 // Store the original finding details.
@@ -1246,7 +1308,7 @@ new class extends Component
 
                 // Create a new audit finding.
                 $finding = AuditFinding::create([
-                    'company_id' => auth()->user()->company_id,
+                    'company_id' => $this->companyId(),
                     'audit_type' => $this->selectedAuditType,
                     'finding_category' => $validated['finding_category'],
                     'clause' => $validated['clause'] ?? null,
@@ -1397,7 +1459,7 @@ new class extends Component
     public function deleteFinding(int $id): void
     {
         // Only allow deletion within the user's company and selected audit type.
-        $finding = AuditFinding::where('company_id', auth()->user()->company_id)
+        $finding = AuditFinding::where('company_id', $this->companyId())
             ->where('audit_type', $this->selectedAuditType)
             ->findOrFail($id);
 
@@ -1427,7 +1489,7 @@ new class extends Component
 ?>
 
 <div class="min-h-screen bg-[#F3F7F5] p-6 dark:bg-[#111B16]">
-   
+
 @if ($showImport)
     <div wire:key="audit-findings-import-modal">
         <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
@@ -1512,7 +1574,13 @@ new class extends Component
 
                         @foreach ($importErrors as $error)
                             <p class="mt-1 text-sm text-red-600 dark:text-red-300">
-                                {{ $error }}
+                                <svg class="inline-block h-4 w-4 shrink-0 text-red-500" xmlns="http://www.w3.org/2000/svg"
+    viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="9" />
+    <path d="m9 9 6 6m0-6-6 6" />
+</svg>
+{{ $error }}
                             </p>
                         @endforeach
                     </div>
@@ -1576,7 +1644,13 @@ new class extends Component
 
                                         @foreach ($finding['validation_errors'] as $error)
                                             <p class="mt-1 text-sm text-red-600 dark:text-red-300">
-                                                • {{ $error }}
+                                                <svg class="inline-block h-4 w-4 shrink-0 text-red-500" xmlns="http://www.w3.org/2000/svg"
+    viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="9" />
+    <path d="m9 9 6 6m0-6-6 6" />
+</svg>
+{{ $error }}
                                             </p>
                                         @endforeach
                                     </div>
@@ -1594,7 +1668,14 @@ new class extends Component
 
                                         @foreach ($finding['warnings'] as $warning)
                                             <p class="mt-1 text-sm text-amber-700 dark:text-amber-300">
-                                                • {{ $warning }}
+                                                <svg class="inline-block h-4 w-4 shrink-0 text-amber-500" xmlns="http://www.w3.org/2000/svg"
+    viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 9v4" />
+    <path d="M12 17h.01" />
+    <path d="M10.3 3.9 2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" />
+</svg>
+{{ $warning }}
                                             </p>
                                         @endforeach
                                     </div>
@@ -1887,7 +1968,7 @@ new class extends Component
 
                                 <div class="grid gap-5 md:grid-cols-2">
                                     <div class="md:col-span-2">
-                            
+
                                         <textarea
                                             wire:model="actions.{{ $index }}.action_plan"
                                             rows="3"
@@ -1978,7 +2059,7 @@ new class extends Component
                     </div>
 
                 </div>
-                
+
                 <!-- Change Activity Log -->
                 @if ($editingFindingId)
                     <div
@@ -2233,7 +2314,7 @@ new class extends Component
                                         <p class="text-xs text-[#718078]">
                                             {{ $finding->finding_category === 'nc' ? 'Target Completion Date' : 'Completion Date' }}
                                         </p>
-                                        
+
                                         <p class="mt-1 text-sm text-[#20352B] dark:text-white">
                                             {{ $action->completion_date?->format('d M Y') ?? 'Not set' }}
                                         </p>
@@ -2252,7 +2333,7 @@ new class extends Component
                                             {{ ucwords(str_replace('_', ' ', $action->status)) }}
                                         </p>
                                     </div>
-                                   
+
                                     <div class="sm:col-span-2">
                                         <p class="text-xs text-[#718078]">Remarks</p>
                                         <p class="mt-1 whitespace-pre-line text-sm text-[#20352B] dark:text-white">
@@ -2391,7 +2472,7 @@ new class extends Component
                             @endforelse
                         </div>
                     </div>
-                    
+
                     <!-- Activity History -->
                     <div class="md:col-span-2">
                         <div class="flex items-center justify-between gap-3">
@@ -2539,7 +2620,7 @@ new class extends Component
                                 </h3>
 
                                 <p class="mt-2 text-sm text-[#718078] dark:text-[#A4B5AB]">
-                                    View {{ auth()->user()->company?->name ?? 'your company' }}'s internal audit findings.
+                                    View {{ \App\Models\Company::find($this->companyId())?->name ?? 'your company' }}'s internal audit findings.
                                 </p>
 
                                 <p class="mt-5 text-3xl font-bold text-[#286B57] dark:text-[#8BC5A9]">
@@ -2562,7 +2643,7 @@ new class extends Component
                                 </h3>
 
                                 <p class="mt-2 text-sm text-[#718078] dark:text-[#A4B5AB]">
-                                    View {{ auth()->user()->company?->name ?? 'your company' }}'s external audit findings.
+                                    View {{ \App\Models\Company::find($this->companyId())?->name ?? 'your company' }}'s external audit findings.
                                 </p>
 
                                 <p class="mt-5 text-3xl font-bold text-[#286B57] dark:text-[#8BC5A9]">
@@ -2593,235 +2674,261 @@ new class extends Component
                         <div class="text-sm font-semibold text-[#718078] dark:text-[#A4B5AB]">
                             {{ $selectedAuditType === 'internal' ? 'Internal Audit Findings' : 'External Audit Findings' }}
                         </div>
-                     
-                    <!-- Summary Cards -->
-                    <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
 
-                        <!-- Non-Conformity -->
-                        <div class="rounded-xl border border-amber-200 bg-white p-4 shadow-sm dark:border-amber-900/50 dark:bg-[#192820]">
-                            <div class="mb-4 flex items-center justify-between">
-                                <h3 class="text-sm font-bold text-[#20352B] dark:text-white">
-                                    Non-Conformity (NC)
-                                </h3>
-                                <span class="rounded-md bg-amber-100 px-2 py-1 text-[10px] font-bold text-amber-700 dark:bg-amber-950 dark:text-amber-300">
-                                    NC
-                                </span>
+                        <!-- Summary Cards -->
+                        <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+
+                            <!-- Non-Conformity -->
+                            <div class="rounded-xl border border-amber-200 bg-white p-4 shadow-sm dark:border-amber-900/50 dark:bg-[#192820]">
+                                <div class="mb-4 flex items-center justify-between">
+                                    <h3 class="text-sm font-bold text-[#20352B] dark:text-white">
+                                        Non-Conformity (NC)
+                                    </h3>
+                                    <span class="rounded-md bg-amber-100 px-2 py-1 text-[10px] font-bold text-amber-700 dark:bg-amber-950 dark:text-amber-300">
+                                        NC
+                                    </span>
+                                </div>
+
+                                <div class="grid grid-cols-2 gap-x-4 gap-y-3">
+                                    <div>
+                                        <p class="text-xs text-[#718078] dark:text-[#A4B5AB]">Total NC Findings</p>
+                                        <p class="mt-1 text-xl font-bold text-[#20352B] dark:text-white">
+                                            {{ $this->summary['nc']['total'] }}
+                                        </p>
+                                    </div>
+                                    <div>
+                                        <p class="text-xs text-[#718078] dark:text-[#A4B5AB]">In Progress</p>
+                                        <p class="mt-1 text-xl font-bold text-blue-600 dark:text-blue-400">
+                                            {{ $this->summary['nc']['in_progress'] }}
+                                        </p>
+                                    </div>
+
+                                    <div>
+                                        <p class="text-xs text-[#718078] dark:text-[#A4B5AB]">Complete</p>
+                                        <p class="mt-1 text-xl font-bold text-emerald-600 dark:text-emerald-400">
+                                            {{ $this->summary['nc']['complete'] }}
+                                        </p>
+                                    </div>
+
+                                    <div>
+                                        <p class="text-xs text-[#718078] dark:text-[#A4B5AB]">Overdue</p>
+                                        <p class="mt-1 text-xl font-bold text-red-600 dark:text-red-400">
+                                            {{ $this->summary['nc']['overdue'] }}
+                                        </p>
+                                    </div>
+
+                                    <div>
+                                        <p class="text-xs text-[#718078] dark:text-[#A4B5AB]">Average Progress</p>
+                                        <p class="mt-1 text-xl font-bold text-[#286B57] dark:text-[#8BC5A9]">
+                                            {{ $this->summary['nc']['progress'] }}%
+                                        </p>
+                                    </div>
+                                </div>
+
+                                <div class="mt-4 h-1.5 overflow-hidden rounded-full bg-[#E8EFEA] dark:bg-[#35483D]">
+                                    <div class="h-full rounded-full bg-[#39805B]"
+                                        style="width: {{ $this->summary['nc']['progress'] }}%"></div>
+                                </div>
                             </div>
 
-                            <div class="grid grid-cols-2 gap-x-4 gap-y-3">
-                                <div>
-                                    <p class="text-xs text-[#718078] dark:text-[#A4B5AB]">Total NC Findings</p>
-                                    <p class="mt-1 text-xl font-bold text-[#20352B] dark:text-white">
-                                        {{ $this->summary['nc']['total'] }}
-                                    </p>
-                                </div>
-                                <div>
-                                    <p class="text-xs text-[#718078] dark:text-[#A4B5AB]">In Progress</p>
-                                    <p class="mt-1 text-xl font-bold text-blue-600 dark:text-blue-400">
-                                        {{ $this->summary['nc']['in_progress'] }}
-                                    </p>
+                            <!-- Opportunity for Improvement -->
+                            <div class="rounded-xl border border-emerald-200 bg-white p-4 shadow-sm dark:border-emerald-900/50 dark:bg-[#192820]">
+                                <div class="mb-4 flex items-center justify-between">
+                                    <h3 class="text-sm font-bold text-[#20352B] dark:text-white">
+                                        Opportunity for Improvement (OFI)
+                                    </h3>
+                                    <span class="rounded-md bg-emerald-100 px-2 py-1 text-[10px] font-bold text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
+                                        OFI
+                                    </span>
                                 </div>
 
-                                <div>
-                                    <p class="text-xs text-[#718078] dark:text-[#A4B5AB]">Complete</p>
-                                    <p class="mt-1 text-xl font-bold text-emerald-600 dark:text-emerald-400">
-                                        {{ $this->summary['nc']['complete'] }}
-                                    </p>
+                                <div class="grid grid-cols-2 gap-x-4 gap-y-3">
+                                    <div>
+                                        <p class="text-xs text-[#718078] dark:text-[#A4B5AB]">Total OFI Findings</p>
+                                        <p class="mt-1 text-xl font-bold text-[#20352B] dark:text-white">
+                                            {{ $this->summary['ofi']['total'] }}
+                                        </p>
+                                    </div>
+                                    <div>
+                                        <p class="text-xs text-[#718078] dark:text-[#A4B5AB]">In Progress</p>
+                                        <p class="mt-1 text-xl font-bold text-blue-600 dark:text-blue-400">
+                                            {{ $this->summary['ofi']['in_progress'] }}
+                                        </p>
+                                    </div>
+
+                                    <div>
+                                        <p class="text-xs text-[#718078] dark:text-[#A4B5AB]">Complete</p>
+                                        <p class="mt-1 text-xl font-bold text-emerald-600 dark:text-emerald-400">
+                                            {{ $this->summary['ofi']['complete'] }}
+                                        </p>
+                                    </div>
+
+                                    <div>
+                                        <p class="text-xs text-[#718078] dark:text-[#A4B5AB]">Overdue</p>
+                                        <p class="mt-1 text-xl font-bold text-red-600 dark:text-red-400">
+                                            {{ $this->summary['ofi']['overdue'] }}
+                                        </p>
+                                    </div>
+
+                                    <div>
+                                        <p class="text-xs text-[#718078] dark:text-[#A4B5AB]">Average Progress</p>
+                                        <p class="mt-1 text-xl font-bold text-[#286B57] dark:text-[#8BC5A9]">
+                                            {{ $this->summary['ofi']['progress'] }}%
+                                        </p>
+                                    </div>
                                 </div>
 
-                                <div>
-                                    <p class="text-xs text-[#718078] dark:text-[#A4B5AB]">Overdue</p>
-                                    <p class="mt-1 text-xl font-bold text-red-600 dark:text-red-400">
-                                        {{ $this->summary['nc']['overdue'] }}
-                                    </p>
-                                </div>
-
-                                <div>
-                                    <p class="text-xs text-[#718078] dark:text-[#A4B5AB]">Average Progress</p>
-                                    <p class="mt-1 text-xl font-bold text-[#286B57] dark:text-[#8BC5A9]">
-                                        {{ $this->summary['nc']['progress'] }}%
-                                    </p>
+                                <div class="mt-4 h-1.5 overflow-hidden rounded-full bg-[#E8EFEA] dark:bg-[#35483D]">
+                                    <div class="h-full rounded-full bg-[#39805B]"
+                                        style="width: {{ $this->summary['ofi']['progress'] }}%"></div>
                                 </div>
                             </div>
 
-                            <div class="mt-4 h-1.5 overflow-hidden rounded-full bg-[#E8EFEA] dark:bg-[#35483D]">
-                                <div class="h-full rounded-full bg-[#39805B]"
-                                    style="width: {{ $this->summary['nc']['progress'] }}%"></div>
-                            </div>
                         </div>
 
-                        <!-- Opportunity for Improvement -->
-                        <div class="rounded-xl border border-emerald-200 bg-white p-4 shadow-sm dark:border-emerald-900/50 dark:bg-[#192820]">
-                            <div class="mb-4 flex items-center justify-between">
-                                <h3 class="text-sm font-bold text-[#20352B] dark:text-white">
-                                    Opportunity for Improvement (OFI)
-                                </h3>
-                                <span class="rounded-md bg-emerald-100 px-2 py-1 text-[10px] font-bold text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
-                                    OFI
-                                </span>
+                        <!-- Findings Table -->
+                        <div class="mt-6 rounded-xl border border-[#DCE8E0] bg-white p-6 dark:border-[#35483D] dark:bg-[#192820]">
+
+                            <div class="mb-5">
+                                <h2 class="text-lg font-semibold text-[#20352B] dark:text-white">
+                                    Audit Findings
+                                </h2>
+
+                                <p class="mt-1 text-sm text-[#718078] dark:text-[#A4B5AB]">
+                                    View and manage all recorded audit findings.
+                                </p>
+
+                                @if (auth()->user()->isSuperAdmin())
+                                    <div class="mt-4 max-w-xs">
+                                        <label for="selectedCompanyId"
+                                            class="mb-2 block text-sm font-semibold text-[#263B33] dark:text-[#E4EEE8]">
+                                            Viewing Company
+                                        </label>
+
+                                        <select id="selectedCompanyId"
+                                            wire:model.live="selectedCompanyId"
+                                            class="w-full rounded-xl border border-[#DCE9E1] bg-white px-4 py-3 text-sm text-[#263B33] shadow-sm focus:border-[#286B57] focus:ring-[#286B57] dark:border-[#35483E] dark:bg-[#22332B] dark:text-white">
+                                            @foreach ($companies as $company)
+                                                <option value="{{ $company->id }}">
+                                                    {{ $company->name }}
+                                                </option>
+                                            @endforeach
+                                        </select>
+                                    </div>
+                                @endif
                             </div>
 
-                            <div class="grid grid-cols-2 gap-x-4 gap-y-3">
-                                <div>
-                                    <p class="text-xs text-[#718078] dark:text-[#A4B5AB]">Total OFI Findings</p>
-                                    <p class="mt-1 text-xl font-bold text-[#20352B] dark:text-white">
-                                        {{ $this->summary['ofi']['total'] }}
-                                    </p>
-                                </div>
-                                <div>
-                                    <p class="text-xs text-[#718078] dark:text-[#A4B5AB]">In Progress</p>
-                                    <p class="mt-1 text-xl font-bold text-blue-600 dark:text-blue-400">
-                                        {{ $this->summary['ofi']['in_progress'] }}
-                                    </p>
-                                </div>
-
-                                <div>
-                                    <p class="text-xs text-[#718078] dark:text-[#A4B5AB]">Complete</p>
-                                    <p class="mt-1 text-xl font-bold text-emerald-600 dark:text-emerald-400">
-                                        {{ $this->summary['ofi']['complete'] }}
-                                    </p>
-                                </div>
-
-                                <div>
-                                    <p class="text-xs text-[#718078] dark:text-[#A4B5AB]">Overdue</p>
-                                    <p class="mt-1 text-xl font-bold text-red-600 dark:text-red-400">
-                                        {{ $this->summary['ofi']['overdue'] }}
-                                    </p>
-                                </div>
-
-                                <div>
-                                    <p class="text-xs text-[#718078] dark:text-[#A4B5AB]">Average Progress</p>
-                                    <p class="mt-1 text-xl font-bold text-[#286B57] dark:text-[#8BC5A9]">
-                                        {{ $this->summary['ofi']['progress'] }}%
-                                    </p>
-                                </div>
-                            </div>
-
-                            <div class="mt-4 h-1.5 overflow-hidden rounded-full bg-[#E8EFEA] dark:bg-[#35483D]">
-                                <div class="h-full rounded-full bg-[#39805B]"
-                                    style="width: {{ $this->summary['ofi']['progress'] }}%"></div>
-                            </div>
-                        </div>
-
-                    </div>
-
-                    <!-- Findings Table -->
-                    <div class="mt-6 rounded-xl border border-[#DCE8E0] bg-white p-6 dark:border-[#35483D] dark:bg-[#192820]">
-
+                        <!-- Filters and Search -->
                         <div class="mb-5">
-                            <h2 class="text-lg font-semibold text-[#20352B] dark:text-white">
-                                Audit Findings
-                            </h2>
 
-                            <p class="mt-1 text-sm text-[#718078] dark:text-[#A4B5AB]">
-                                View and manage all recorded audit findings.
-                            </p>
+                            <!-- Category Tabs -->
+                            <div class="mb-4 flex flex-wrap gap-2">
+                                <button
+                                    type="button"
+                                    wire:click="$set('categoryFilter', 'all')"
+                                    class="rounded-lg px-4 py-2 text-sm font-semibold {{ $categoryFilter === 'all' ? 'bg-[#286B57] text-white' : 'bg-[#F3F7F5] text-[#40564A] hover:bg-[#DCE8E0] dark:hover:bg-[#355443] dark:bg-[#263D31] dark:text-[#C5D3CA]' }}"
+                                >
+                                    All Findings
+                                </button>
+
+                                <button
+                                    type="button"
+                                    wire:click="$set('categoryFilter', 'nc')"
+                                    class="rounded-lg px-4 py-2 text-sm font-semibold {{ $categoryFilter === 'nc' ? 'bg-amber-600 text-white' : 'bg-[#F3F7F5] text-[#40564A] hover:bg-[#DCE8E0] dark:hover:bg-[#355443] dark:bg-[#263D31] dark:text-[#C5D3CA]' }}"
+                                >
+                                    Non-Conformity (NC)
+                                </button>
+
+                                <button
+                                    type="button"
+                                    wire:click="$set('categoryFilter', 'ofi')"
+                                    class="rounded-lg px-4 py-2 text-sm font-semibold {{ $categoryFilter === 'ofi' ? 'bg-green-700 text-white' : 'bg-[#F3F7F5] text-[#40564A] hover:bg-[#DCE8E0] dark:hover:bg-[#355443] dark:bg-[#263D31] dark:text-[#C5D3CA]' }}"
+                                >
+                                    Opportunity for Improvement (OFI)
+                                </button>
+                            </div>
+
+                            <!-- Implementation Status and Search -->
+                            <div class="mb-5 flex flex-col gap-3 sm:flex-row">
+
+                                <!-- Implementation Status Filter -->
+                                <div class="sm:w-64 sm:shrink-0">
+                                    <select
+                                        wire:model.live="statusFilter"
+                                        class="w-full rounded-lg border border-[#DCE8E0] bg-white px-4 py-2.5 text-sm text-[#20352B] focus:border-[#286B57] focus:outline-none focus:ring-1 focus:ring-[#286B57] dark:border-[#45594E] dark:bg-[#111B16] dark:text-white"
+                                    >
+                                        <option value="all">All Implementation Statuses</option>
+                                        <option value="not_started">Not Started</option>
+                                        <option value="in_progress">In Progress</option>
+                                        <option value="pending_verification">Pending Verification</option>
+                                        <option value="closed">Complete</option>
+                                        <option value="on_hold">On Hold</option>
+                                    </select>
+                                </div>
+
+                                <!-- Search -->
+                                <div class="flex-1">
+                                    <input
+                                        type="text"
+                                        wire:model.live.debounce.300ms="search"
+                                        placeholder="Search clause, description, auditor or PIC..."
+                                        class="w-full rounded-lg border border-[#DCE8E0] bg-white px-4 py-2.5 text-sm text-[#20352B] placeholder:text-[#9AA9A0] focus:border-[#286B57] focus:outline-none focus:ring-1 focus:ring-[#286B57] dark:border-[#45594E] dark:bg-[#111B16] dark:text-white"
+                                    >
+                                </div>
+
+                            </div>
+
                         </div>
 
-                    <!-- Category Tabs -->
-                    <div class="mb-5 flex flex-wrap gap-2">
+                        <!-- Export Excel Button -->
+                        <div class="mb-5 flex justify-end">
+                            <button
+                                type="button"
+                                wire:click="exportExcel"
+                                wire:loading.attr="disabled"
+                                wire:target="exportExcel"
+                                class="inline-flex items-center gap-2 rounded-lg bg-[#286B57] px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-[#205642] disabled:cursor-not-allowed disabled:opacity-60"
+                            >
+                                <span wire:loading.remove wire:target="exportExcel">
+                                    Export Excel
+                                </span>
 
-                        <button
-                            type="button"
-                            wire:click="$set('categoryFilter', 'all')"
-                            class="rounded-lg px-4 py-2 text-sm font-semibold {{ $categoryFilter === 'all' ? 'bg-[#286B57] text-white' : 'bg-[#F3F7F5] text-[#40564A] hover:bg-[#DCE8E0] dark:hover:bg-[#355443] dark:bg-[#263D31] dark:text-[#C5D3CA]' }}"
-                        >
-                            All Findings
-                        </button>
-
-                        <button
-                            type="button"
-                            wire:click="$set('categoryFilter', 'nc')"
-                            class="rounded-lg px-4 py-2 text-sm font-semibold {{ $categoryFilter === 'nc' ? 'bg-amber-600 text-white' : 'bg-[#F3F7F5] text-[#40564A] hover:bg-[#DCE8E0] dark:hover:bg-[#355443] dark:bg-[#263D31] dark:text-[#C5D3CA]' }}"
-                        >
-                            Non-Conformity (NC)
-                        </button>
-
-                        <button
-                            type="button"
-                            wire:click="$set('categoryFilter', 'ofi')"
-                            class="rounded-lg px-4 py-2 text-sm font-semibold {{ $categoryFilter === 'ofi' ? 'bg-green-700 text-white' : 'bg-[#F3F7F5] text-[#40564A] hover:bg-[#DCE8E0] dark:hover:bg-[#355443] dark:bg-[#263D31] dark:text-[#C5D3CA]' }}"
-                        >
-                            Opportunity for Improvement (OFI)
-                        </button>
-
-                    </div>
-
-                    <!-- Implementation Status Filter -->
-                    <div class="mb-5">
-                        <select
-                            wire:model.live="statusFilter"
-                            class="w-full rounded-lg border border-[#DCE8E0] bg-white px-4 py-2.5 text-sm text-[#20352B] focus:border-[#286B57] focus:outline-none focus:ring-1 focus:ring-[#286B57] dark:border-[#45594E] dark:bg-[#111B16] dark:text-white"
-                        >
-                            <option value="all">All Implementation Statuses</option>
-                            <option value="not_started">Not Started</option>
-                            <option value="in_progress">In Progress</option>
-                            <option value="pending_verification">Pending Verification</option>
-                            <option value="closed">Complete</option>
-                            <option value="on_hold">On Hold</option>
-                        </select>
-                    </div>
-
-                    <!-- Search -->
-                    <div class="mb-5">
-                        <input
-                            type="text"
-                            wire:model.live.debounce.300ms="search"
-                            placeholder="Search clause, description, auditor or PIC..."
-                            class="w-full rounded-lg border border-[#DCE8E0] bg-white px-4 py-2.5 text-sm text-[#20352B] placeholder:text-[#9AA9A0] focus:border-[#286B57] focus:outline-none focus:ring-1 focus:ring-[#286B57] dark:border-[#45594E] dark:bg-[#111B16] dark:text-white"
-                        >
-                    </div>
-
-                    <!-- Export Excel Button -->
-                    <div class="mb-5 flex justify-end">
-                        <button
-                            type="button"
-                            wire:click="exportExcel"
-                            wire:loading.attr="disabled"
-                            wire:target="exportExcel"
-                            class="inline-flex items-center gap-2 rounded-lg bg-[#286B57] px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-[#205642] disabled:cursor-not-allowed disabled:opacity-60"
-                        >
-                            <span wire:loading.remove wire:target="exportExcel">
-                                Export Excel
-                            </span>
-
-                            <span wire:loading wire:target="exportExcel">
-                                Preparing Excel...
-                            </span>
-                        </button>
-                    </div>
-
-                    
-                    <!-- Findings Table -->
-                    @if ($this->findings->isEmpty())
-
-                        <div class="rounded-lg border border-dashed border-[#DCE8E0] px-6 py-12 text-center dark:border-[#45594E]">
-                            <p class="font-medium text-[#40564A] dark:text-[#C5D3CA]">
-                                No audit findings found.
-                            </p>
-                            <p class="mt-1 text-sm text-[#718078]">
-                                Try changing your search or filters, or add a new finding.
-                            </p>
+                                <span wire:loading wire:target="exportExcel">
+                                    Preparing Excel...
+                                </span>
+                            </button>
                         </div>
 
-                    @else
+                        <!-- Findings Table -->
+                        @if ($this->findings->isEmpty())
 
-                        @php
-                            $firstFinding = $this->findings->first();
-                            $isInternalNc = $firstFinding->audit_type === 'internal'
-                                && $firstFinding->finding_category === 'nc';
-                            $isInternalOfi = $firstFinding->audit_type === 'internal'
-                                && $firstFinding->finding_category === 'ofi';
-                            $isExternalOfi = $firstFinding->audit_type === 'external'
-                                && $firstFinding->finding_category === 'ofi';
-                        @endphp
+                            <div class="rounded-lg border border-dashed border-[#DCE8E0] px-6 py-12 text-center dark:border-[#45594E]">
+                                <p class="font-medium text-[#40564A] dark:text-[#C5D3CA]">
+                                    No audit findings found.
+                                </p>
+                                <p class="mt-1 text-sm text-[#718078]">
+                                    Try changing your search or filters, or add a new finding.
+                                </p>
+                            </div>
+
+                        @else
+
+                            @php
+                                $firstFinding = $this->findings->first();
+                                $isInternalNc = $firstFinding->audit_type === 'internal'
+                                    && $firstFinding->finding_category === 'nc';
+                                $isInternalOfi = $firstFinding->audit_type === 'internal'
+                                    && $firstFinding->finding_category === 'ofi';
+                                $isExternalOfi = $firstFinding->audit_type === 'external'
+                                    && $firstFinding->finding_category === 'ofi';
+                            @endphp
 
                         <div
                             wire:key="audit-findings-table-{{ $selectedAuditType }}-{{ $categoryFilter }}-{{ $isInternalNc ? 'nc' : ($isInternalOfi ? 'internal-ofi' : 'external') }}"
                             class="overflow-x-auto"
                         >
                             <table class="w-full {{ ($isInternalNc || $isInternalOfi) ? 'min-w-[1000px]' : 'min-w-[1800px]' }} text-left text-sm">
-                                
+
                                 <thead class="bg-[#286B57] text-center text-xs font-semibold uppercase text-white dark:bg-[#204D3D] dark:text-white">
                                     <tr>
                                         <th class="px-4 py-4 text-center">No.</th>
@@ -2859,7 +2966,7 @@ new class extends Component
                                 <tbody class="divide-y divide-[#E7EEE9] dark:divide-[#35483D]">
 
                                     @foreach ($this->findings as $finding)
-  
+
                                     <tr wire:key="audit-finding-row-{{ $finding->id }}"
                                         class="align-top text-[#40564A] dark:text-[#C5D3CA]">
 
@@ -2946,7 +3053,7 @@ new class extends Component
                                                 <div class="text-center">&mdash;</div>
                                             @endforelse
                                         </td>
-                                        
+
                                         <td class="min-w-[120px] px-4 py-4 whitespace-normal">
                                             @forelse ($finding->actions as $action)
                                                 <div class="mb-3 flex flex-col items-center gap-2 last:mb-0">
@@ -2994,7 +3101,7 @@ new class extends Component
                                                 <div class="text-center">&mdash;</div>
                                             @endforelse
                                         </td>
-                       
+
                                         <td class="min-w-[190px] px-4 py-4 whitespace-normal text-center">
                                             @forelse ($finding->actions as $action)
                                                 @php
@@ -3123,5 +3230,5 @@ new class extends Component
 
     </div>
 
-    
+
 </div>

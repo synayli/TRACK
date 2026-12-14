@@ -14,7 +14,7 @@ use PhpOffice\PhpSpreadsheet\Style\ConditionalFormatting\ConditionalFormatValueO
 
 class RiskTreatmentExport
 {
-    public static function generateExcel(): string
+    public static function generateExcel(int $companyId): string
     {
         $spreadsheet = new Spreadsheet();
         $sheet = $spreadsheet->getActiveSheet();
@@ -44,7 +44,7 @@ class RiskTreatmentExport
 
         // Retrieve all records belonging to the logged-in company
         $risks = RiskTreatment::query()
-            ->where('company_id', auth()->user()->company_id)
+            ->where('company_id', $companyId)
             ->with('assignee')
             ->orderBy('id')
             ->get();
@@ -77,7 +77,7 @@ class RiskTreatmentExport
             }
 
             // Export numeric progress only.
-            $progress = $risk->progress;
+            $progress = $risk->progress ?? 0;
 
             // Combine existing remarks with the written progress update.
             $remarks = collect([
@@ -115,6 +115,14 @@ class RiskTreatmentExport
 
         if (! empty($rows)) {
             $sheet->fromArray($rows, null, 'A2');
+
+            foreach ($rows as $index => $row) {
+                $sheet->setCellValueExplicit(
+                    'F' . ($index + 2),
+                    (float) ($row[5] ?? 0),
+                    \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_NUMERIC
+                );
+            }
         }
 
         $lastRow = max(2, $sheet->getHighestRow());
@@ -123,7 +131,7 @@ class RiskTreatmentExport
         // General font and alignment
         $sheet->getStyle("A1:{$lastColumn}{$lastRow}")
             ->getFont()
-            ->setName('Arial')
+            ->setName('Carlito')
             ->setSize(10);
 
         $sheet->getStyle("A1:{$lastColumn}{$lastRow}")
@@ -155,7 +163,7 @@ class RiskTreatmentExport
             ],
         ]);
 
-        $sheet->getRowDimension(1)->setRowHeight(42);
+        $sheet->getRowDimension(1)->setRowHeight(30);
 
         // Alternating row colours and borders
         for ($row = 2; $row <= $lastRow; $row++) {
@@ -177,7 +185,7 @@ class RiskTreatmentExport
                     ],
                 ]);
 
-            $sheet->getRowDimension($row)->setRowHeight(60);
+            $sheet->getRowDimension($row)->setRowHeight(-1);
         }
 
         // Centre important columns
@@ -266,17 +274,17 @@ class RiskTreatmentExport
         $widths = [
             'A' => 12,
             'B' => 14,
-            'C' => 55,
-            'D' => 32,
-            'E' => 20,
-            'F' => 40,
+            'C' => 45,
+            'D' => 25,
+            'E' => 18,
+            'F' => 25,
             'G' => 22,
-            'H' => 18,
+            'H' => 16,
             'I' => 30,
-            'J' => 35,
-            'K' => 20,
-            'L' => 35,
-            'M' => 35,
+            'J' => 20,
+            'K' => 22,
+            'L' => 30,
+            'M' => 16,
             'N' => 16,
             'O' => 18,
         ];

@@ -17,14 +17,8 @@ new #[Title('Security settings')] class extends Component {
     public string $password = '';
     public string $password_confirmation = '';
 
-
-
-    /**
-     * Mount the component.
-     */
     public function mount(DisableTwoFactorAuthentication $disableTwoFactorAuthentication): void
     {
-
     }
 
     public function passwordRequirements(): array
@@ -38,7 +32,6 @@ new #[Title('Security settings')] class extends Component {
         ];
     }
 
-    /** Update the password for the currently authenticated user. **/
     public function updatePassword(): void
     {
         $user = Auth::user();
@@ -47,8 +40,6 @@ new #[Title('Security settings')] class extends Component {
             'password' => $this->passwordRules(),
         ];
 
-        // Existing users must verify their current password.
-        // Newly created users changing their initial password do not.
         if (! $user->must_change_password) {
             $rules['current_password'] = $this->currentPasswordRules();
         }
@@ -65,7 +56,6 @@ new #[Title('Security settings')] class extends Component {
             'password' => $validated['password'],
         ]);
 
-        // Allow the user to access TRACK normally.
         $user->forceFill([
             'must_change_password' => false,
         ])->save();
@@ -74,8 +64,6 @@ new #[Title('Security settings')] class extends Component {
 
         Flux::toast(variant: 'success', text: __('Password updated.'));
     }
-
-
 }; ?>
 
 <section class="w-full">
@@ -95,9 +83,9 @@ new #[Title('Security settings')] class extends Component {
                     viewable
                 />
             @endif
-            
+
             <flux:input
-                wire:model.live="password"
+                wire:model.live.debounce.300ms="password"
                 :label="__('New password')"
                 type="password"
                 required
@@ -123,7 +111,8 @@ new #[Title('Security settings')] class extends Component {
                 </div>
 
                 <div class="mb-3 h-2 overflow-hidden rounded-full bg-gray-200 dark:bg-zinc-700">
-                    <div class="h-full rounded-full bg-[#286B57] transition-all duration-300"
+                    <div
+                        class="h-full rounded-full bg-[#286B57] transition-all duration-300"
                         style="width: {{ $progress }}%">
                     </div>
                 </div>
@@ -138,10 +127,33 @@ new #[Title('Security settings')] class extends Component {
                     ] as $key => $label)
                         <div class="flex items-center gap-2">
                             @if ($requirements[$key])
-                                <span class="font-bold text-green-600">✓</span>
+                                <svg
+                                    class="h-4 w-4 shrink-0 text-green-600"
+                                    xmlns="http://www.w3.org/2000/svg"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    stroke-width="2.5"
+                                    stroke-linecap="round"
+                                    stroke-linejoin="round"
+                                    aria-hidden="true"
+                                >
+                                    <path d="m5 12 4 4L19 6" />
+                                </svg>
                                 <span class="text-green-700 dark:text-green-400">{{ $label }}</span>
                             @else
-                                <span class="font-bold text-gray-400">○</span>
+                                <svg
+                                    class="h-4 w-4 shrink-0 text-gray-400"
+                                    xmlns="http://www.w3.org/2000/svg"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    stroke-width="2"
+                                    stroke-linecap="round"
+                                    aria-hidden="true"
+                                >
+                                    <circle cx="12" cy="12" r="9" />
+                                </svg>
                                 <span class="text-gray-500 dark:text-gray-400">{{ $label }}</span>
                             @endif
                         </div>
@@ -150,7 +162,7 @@ new #[Title('Security settings')] class extends Component {
             </div>
 
             <flux:input
-                wire:model="password_confirmation"
+                wire:model.live.debounce.300ms="password_confirmation"
                 :label="__('Confirm password')"
                 type="password"
                 required
@@ -159,13 +171,49 @@ new #[Title('Security settings')] class extends Component {
                 viewable
             />
 
+            @if ($password_confirmation !== '')
+                @if ($password === $password_confirmation)
+                    <p class="flex items-center gap-1 text-xs font-medium text-green-600 dark:text-green-400">
+                        <svg
+                            class="h-4 w-4 shrink-0"
+                            xmlns="http://www.w3.org/2000/svg"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2.5"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            aria-hidden="true"
+                        >
+                            <path d="m5 12 4 4L19 6" />
+                        </svg>
+                        Passwords match
+                    </p>
+                @else
+                    <p class="flex items-center gap-1 text-xs font-medium text-red-500">
+                        <svg
+                            class="h-4 w-4 shrink-0"
+                            xmlns="http://www.w3.org/2000/svg"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="round"
+                            aria-hidden="true"
+                        >
+                            <circle cx="12" cy="12" r="9" />
+                            <path d="m9 9 6 6m0-6-6 6" />
+                        </svg>
+                        Passwords do not match
+                    </p>
+                @endif
+            @endif
+
             <div class="flex items-center gap-4">
                 <flux:button variant="primary" type="submit" data-test="update-password-button">
                     {{ __('Save') }}
                 </flux:button>
             </div>
         </form>
-
     </x-pages::settings.layout>
-
 </section>

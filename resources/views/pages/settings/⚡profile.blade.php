@@ -7,6 +7,8 @@ use Flux\Flux;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+use Intervention\Image\Laravel\Facades\Image;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Title;
 use Livewire\Component;
@@ -57,11 +59,23 @@ new #[Title('Profile settings')] class extends Component {
 
         $user = Auth::user();
 
+        // Process the uploaded image into a square 512 × 512 JPEG.
+        $image = Image::decode($this->photo->getRealPath())
+            ->cover(512, 512);
+
+        $encodedImage = $image->encodeUsingFileExtension('jpg', quality: 85);
+
+        // Generate a unique filename.
+        $filename = Str::uuid() . '.jpg';
+        $path = 'profile-photos/' . $filename;
+
+        // Save the processed image to the public storage disk.
+        $encodedImage->save(Storage::disk('public')->path($path));
+
+        // Delete the previous photo only after the new one is saved.
         if ($user->profile_photo_path) {
             Storage::disk('public')->delete($user->profile_photo_path);
         }
-
-        $path = $this->photo->store('profile-photos', 'public');
 
         $user->profile_photo_path = $path;
         $user->save();
@@ -146,7 +160,7 @@ new #[Title('Profile settings')] class extends Component {
                         >
                     @elseif (Auth::user()->profile_photo_path)
                         <img
-                            src="{{ Storage::disk('public')->url(Auth::user()->profile_photo_path) }}"
+                            src="{{ route('profile-photo.show') }}"
                             alt="Profile picture"
                             class="h-24 w-24 rounded-full border-4 border-white object-cover shadow-md ring-1 ring-gray-200 dark:border-[#1B2A21] dark:ring-gray-600"
                         >
