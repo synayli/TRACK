@@ -34,7 +34,24 @@ new class extends Component
     public string $staffEmail = '';
     public string $password = '';
     public string $password_confirmation = '';
+
     public array $roleSelections = [];
+
+    public function mount(): void
+    {
+        if (! auth()->user()->isSuperAdmin()) {
+            return;
+        }
+
+        foreach ($this->manageableUsers()->get() as $staff) {
+            if (! $staff->isSuperAdmin() && $staff->id !== auth()->id()) {
+                $this->roleSelections[$staff->id] = $staff->isAdmin()
+                    ? 'admin'
+                    : 'staff';
+            }
+        }
+    }
+
     public function passwordChecks(): array
     {
         return [
@@ -643,7 +660,30 @@ new class extends Component
         </div>
     @endif
 
-    {{-- Staff Table --}}
+   {{-- Staff Table --}}
+    @php
+        $roleMeta = [
+            'super' => [
+                'label' => 'Super Admin',
+                'desc'  => 'Full access',
+                'icon'  => 'star',
+                'color' => 'bg-purple-100 text-purple-700 dark:bg-purple-950 dark:text-purple-300',
+            ],
+            'admin' => [
+                'label' => 'Company Admin',
+                'desc'  => 'Manages company staff',
+                'icon'  => 'shield-check',
+                'color' => 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300',
+            ],
+            'staff' => [
+                'label' => 'Employee',
+                'desc'  => 'Standard access',
+                'icon'  => 'user',
+                'color' => 'bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-gray-300',
+            ],
+        ];
+    @endphp
+
     <div class="overflow-hidden rounded-xl border border-[#E5ECE8] bg-white dark:border-zinc-800 dark:bg-zinc-900">
 
         <div class="flex flex-col gap-3 border-b border-[#E5ECE8] p-4 dark:border-zinc-800 sm:flex-row">
@@ -673,105 +713,177 @@ new class extends Component
         </div>
 
         <div class="overflow-x-auto">
-            <table class="w-full text-left text-sm min-w-max">
-                <thead class="bg-[#DCEAE2] text-xs uppercase text-[#294B3A] dark:bg-zinc-800 dark:text-gray-300">
+            <table class="w-full text-left text-sm">
+                <thead class="bg-[#DCEAE2] text-xs uppercase tracking-wide text-[#294B3A] dark:bg-zinc-800 dark:text-gray-300">
                     <tr>
-                        <th class="px-5 py-4 font-semibold">Staff Name</th>
-                        <th class="px-5 text-center py-4 font-semibold">Email Address</th>
+                        <th class="px-4 py-3.5 text-center font-semibold">Staff Name</th>
+                        <th class="px-4 py-3.5 text-center font-semibold">Email Address</th>
                         @if (auth()->user()->isSuperAdmin())
-                            <th class="px-5 py-4 text-center font-semibold">Company</th>
+                            <th class="px-4 py-3.5 text-center font-semibold">Company</th>
                         @endif
-                        <th class="px-5 py-4 text-center font-semibold whitespace-nowrap">Role</th>
-                        <th class="px-5 py-4 text-center font-semibold whitespace-nowrap min-w-[260px]">Actions</th>
+                        <th class="px-4 py-3.5 text-center font-semibold whitespace-nowrap">Role</th>
+                        <th class="px-4 py-3.5 text-center font-semibold whitespace-nowrap">Actions</th>
                     </tr>
                 </thead>
 
                 <tbody class="divide-y divide-[#E8EFEB] dark:divide-zinc-800">
 
                     @forelse ($this->staff as $staff)
-                        <tr class="hover:bg-[#F8FAF9] dark:hover:bg-zinc-800/50">
+                        @php
+                            $currentRole = $staff->isSuperAdmin()
+                                ? 'super'
+                                : ($staff->isAdmin() ? 'admin' : 'staff');
+                            $meta = $roleMeta[$currentRole];
+                            $canChangeRole = auth()->user()->isSuperAdmin()
+                                && ! $staff->isSuperAdmin()
+                                && $staff->id !== auth()->id();
+                        @endphp
 
-                            <td class="px-5 py-4 font-medium text-[#263B33] dark:text-white">
+                        <tr wire:key="staff-{{ $staff->id }}" class="hover:bg-[#F8FAF9] dark:hover:bg-zinc-800/50">
+
+                            <td class="px-4 py-3 align-middle font-medium text-[#263B33] dark:text-white text-center">
                                 {{ $staff->name }}
                             </td>
 
-                            <td class="px-5 py-4 text-gray-600 dark:text-gray-300">
+                            <td class="px-4 py-3 align-middle text-gray-600 dark:text-gray-300 text-center">
                                 {{ $staff->email }}
                             </td>
 
                             @if (auth()->user()->isSuperAdmin())
-                                <td class="px-5 py-4 text-gray-600 dark:text-gray-300">
+                                <td class="px-4 py-3 text-center align-middle text-gray-600 dark:text-gray-300">
                                     {{ $staff->company?->name ?? '—' }}
                                 </td>
                             @endif
 
-                            <td class="px-5 py-4 text-center align-middle whitespace-nowrap">
-                                @if ($staff->isSuperAdmin())
-                                    <span class="rounded-full bg-purple-100 px-2.5 py-1 text-xs font-medium text-purple-700 dark:bg-purple-950 dark:text-purple-300 whitespace-nowrap">
-                                        Super Admin
+                            {{-- Role --}}
+                            <td class="px-4 py-3 align-middle">
+                                <div
+                                    wire:key="role-{{ $staff->id }}-{{ $currentRole }}"
+                                    x-data="{ editing: false }"
+                                    class="mx-auto w-[250px] text-left"
+                                >
+                                {{-- Idle view --}}
+                                <div x-show="!editing" class="flex items-center justify-center gap-2.5">
+                                    <span class="flex size-7 shrink-0 items-center justify-center rounded-lg {{ $meta['color'] }}">
+                                        <flux:icon :name="$meta['icon']" class="size-4" />
                                     </span>
-                                @elseif (auth()->user()->isSuperAdmin() && $staff->id !== auth()->id())
-                                    <div class="flex items-center justify-center gap-2">
-                                        <select
-                                            wire:model="roleSelections.{{ $staff->id }}"
-                                            class="rounded-lg border border-[#DCE5DF] bg-white px-3 py-2 text-xs text-gray-700 outline-none focus:border-[#286B57] dark:border-zinc-700 dark:bg-zinc-800 dark:text-white"
-                                        >
-                                            <option value="staff" @selected(!$staff->isAdmin())>Staff</option>
-                                            <option value="admin" @selected($staff->isAdmin())>Company Admin</option>
-                                        </select>
+
+                                    <span class="flex flex-col leading-snug">
+                                        <span class="whitespace-nowrap text-sm font-medium text-[#263B33] dark:text-white">
+                                            {{ $meta['label'] }}
+                                        </span>
+                                        <span class="whitespace-nowrap text-[11px] text-gray-400 dark:text-gray-500">
+                                            {{ $meta['desc'] }}
+                                        </span>
+                                    </span>
+
+                                    @if ($canChangeRole)
                                         <button
                                             type="button"
-                                            wire:click="updateStaffRole({{ $staff->id }})"
-                                            wire:loading.attr="disabled"
-                                            class="text-xs font-semibold text-[#286B57] hover:underline dark:text-[#B7ED4B]"
+                                            x-on:click="editing = true"
+                                            title="Change role"
+                                            aria-label="Change role"
+                                            class="shrink-0 rounded-md p-1.5 text-gray-500 transition hover:bg-black/5 hover:text-[#286B57] dark:text-gray-400 dark:hover:bg-white/10 dark:hover:text-[#B7ED4B]"
                                         >
-                                            Save
+                                            <flux:icon name="pencil" class="size-3.5" />
                                         </button>
-                                    </div>
-                                    @error("roleSelections.{$staff->id}")
-                                        <p class="mt-1 text-xs text-red-600">{{ $message }}</p>
-                                    @enderror
-                                @elseif ($staff->isAdmin())
-                                    <span class="rounded-full bg-blue-100 px-2.5 py-1 text-xs font-medium text-blue-700 dark:bg-blue-950 dark:text-blue-300">
-                                        Company Admin
-                                    </span>
-                                @else
-                                    <span class="rounded-full bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-700 dark:bg-zinc-800 dark:text-gray-300">
-                                        Employee
-                                    </span>
-                                @endif
+                                    @endif
+                                </div>
+
+                                    {{-- Editor view --}}
+                                    @if ($canChangeRole)
+                                        <div
+                                            x-show="editing"
+                                            style="display: none;"
+                                            class="flex flex-col gap-2 rounded-[10px] border border-gray-300 bg-gray-50 p-2.5 dark:border-zinc-600 dark:bg-zinc-800"
+                                        >
+                                            <div class="flex items-center justify-between">
+                                                <span class="text-[11px] text-gray-500 dark:text-gray-400">
+                                                    Current role
+                                                </span>
+
+                                                <span class="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium {{ $meta['color'] }}">
+                                                    <span class="size-1.5 rounded-full bg-current"></span>
+                                                    {{ $meta['label'] }}
+                                                </span>
+                                            </div>
+
+                                            <div class="flex items-center gap-1.5">
+                                                <select
+                                                    wire:model="roleSelections.{{ $staff->id }}"
+                                                    x-bind:class="$wire.$get('roleSelections.{{ $staff->id }}') !== '{{ $currentRole }}'
+                                                        ? 'border-amber-400 ring-1 ring-amber-400'
+                                                        : 'border-[#DCE5DF] dark:border-zinc-700'"
+                                                    class="min-w-0 flex-1 rounded-md border bg-white px-2 py-1 text-xs text-gray-700 outline-none dark:bg-zinc-900 dark:text-white"
+                                                >
+                                                    <option value="staff">Employee</option>
+                                                    <option value="admin">Company Admin</option>
+                                                </select>
+
+                                                <button
+                                                    type="button"
+                                                    wire:click="updateStaffRole({{ $staff->id }})"
+                                                    wire:loading.attr="disabled"
+                                                    wire:target="updateStaffRole({{ $staff->id }})"
+                                                    x-bind:disabled="$wire.$get('roleSelections.{{ $staff->id }}') === '{{ $currentRole }}'"
+                                                    class="rounded-md bg-[#286B57] px-3 py-1 text-xs font-semibold text-white transition hover:bg-[#205642] disabled:cursor-not-allowed disabled:opacity-40"
+                                                >
+                                                    Save
+                                                </button>
+
+                                                <button
+                                                    type="button"
+                                                    x-on:click="editing = false; $wire.set('roleSelections.{{ $staff->id }}', '{{ $currentRole }}', false)"
+                                                    title="Cancel"
+                                                    aria-label="Cancel"
+                                                    class="rounded-md p-1.5 text-gray-500 transition hover:bg-black/5 dark:text-gray-400 dark:hover:bg-white/10"
+                                                >
+                                                    <flux:icon name="x-mark" class="size-3.5" />
+                                                </button>
+                                            </div>
+
+                                            @error("roleSelections.{$staff->id}")
+                                                <p class="text-xs text-red-600">{{ $message }}</p>
+                                            @enderror
+                                        </div>
+                                    @endif
+                                </div>
                             </td>
 
-                            <td class="px-5 py-4">
-                                <div class="flex items-center justify-center gap-4 whitespace-nowrap">
+                            {{-- Actions --}}
+                            <td class="px-4 py-3 align-middle">
+                                <div class="flex items-center justify-center gap-0.5">
                                     <button
                                         type="button"
                                         wire:click="openEditModal({{ $staff->id }})"
-                                        class="text-sm font-medium text-[#286B57] hover:underline dark:text-[#B7ED4B]"
+                                        title="Edit"
+                                        aria-label="Edit"
+                                        class="rounded-md p-1.5 text-[#286B57] transition hover:bg-[#286B57]/10 dark:text-[#B7ED4B] dark:hover:bg-[#B7ED4B]/10"
                                     >
-                                        Edit
+                                        <flux:icon name="pencil-square" class="size-4" />
                                     </button>
 
                                     <button
                                         type="button"
                                         wire:click="openPasswordModal({{ $staff->id }})"
-                                        class="text-sm font-medium text-gray-600 hover:underline dark:text-gray-300"
+                                        title="Reset password"
+                                        aria-label="Reset password"
+                                        class="rounded-md p-1.5 text-gray-500 transition hover:bg-black/5 dark:text-gray-400 dark:hover:bg-white/10"
                                     >
-                                        Reset Password
+                                        <flux:icon name="key" class="size-4" />
                                     </button>
-                                    @if (
-                                        $staff->id !== auth()->id()
-                                        && (auth()->user()->isSuperAdmin() || !$staff->isSuperAdmin())
-                                    )
+
+                                    @if ($staff->id !== auth()->id() && (auth()->user()->isSuperAdmin() || ! $staff->isSuperAdmin()))
                                         <button
                                             type="button"
                                             wire:click="openDeleteModal({{ $staff->id }})"
-                                            class="text-sm font-medium text-red-600 hover:underline dark:text-red-400"
+                                            title="Delete"
+                                            aria-label="Delete"
+                                            class="rounded-md p-1.5 text-red-600 transition hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
                                         >
-                                            Delete
+                                            <flux:icon name="trash" class="size-4" />
                                         </button>
                                     @endif
-
                                 </div>
                             </td>
 
@@ -796,7 +908,6 @@ new class extends Component
         </div>
 
     </div>
-
     @endif
 
 

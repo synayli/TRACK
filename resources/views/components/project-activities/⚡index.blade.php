@@ -574,7 +574,7 @@ new class extends Component
         $activity = ProjectActivity::where(
             'company_id',
             $this->companyId()
-        )->findOrFail($this->editingActivityId);findOrFail($this->editingActivityId);
+        )->findOrFail($this->editingActivityId);
         if ($activity->row_type !== 'activity') {
             abort(403, 'Phases cannot be edited.');
         }
