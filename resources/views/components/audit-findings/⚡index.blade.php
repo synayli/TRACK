@@ -3201,6 +3201,8 @@ new class extends Component
                                                 <button
                                                     type="button"
                                                     wire:click="deleteFinding({{ $finding->id }})"
+                                                    wire:loading.attr="disabled"
+                                                    wire:target="deleteFinding"
                                                     wire:confirm="Are you sure you want to permanently delete this audit finding and all its related records?"
                                                     class="font-semibold text-red-600 hover:underline dark:text-red-400"
                                                 >

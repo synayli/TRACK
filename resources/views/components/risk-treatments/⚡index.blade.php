@@ -1714,6 +1714,8 @@ new class extends Component
 
                                         <button type="button"
                                             wire:click="deleteRisk({{ $risk->id }})"
+                                            wire:loading.attr="disabled"
+                                            wire:target="deleteRisk, deleteEvidence"
                                             wire:confirm="Are you sure you want to delete this risk treatment activity? Its evidence files and history will also be deleted."
                                             class="rounded-lg border border-red-200 bg-white px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 dark:border-red-900 dark:bg-[#2B2424] dark:text-red-300">
                                             Delete
@@ -2221,6 +2223,8 @@ new class extends Component
 
                                             <button type="button"
                                                 wire:click="deleteEvidence({{ $evidence->id }})"
+                                                wire:loading.attr="disabled"
+                                                wire:target="deleteRisk, deleteEvidence"
                                                 wire:confirm="Are you sure you want to delete this evidence file?"
                                                 class="shrink-0 rounded-lg border border-red-200 px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50">
                                                 Delete

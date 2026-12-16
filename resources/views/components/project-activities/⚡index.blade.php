@@ -1635,6 +1635,8 @@ new class extends Component
                                     <button
                                         type="button"
                                         wire:click="deletePhase({{ $phase->id }})"
+                                        wire:loading.attr="disabled"
+                                        wire:target="deletePhase, deleteActivity"
                                         wire:confirm="Are you sure you want to permanently delete this phase, all its activities and their history?"
                                         class="text-sm font-medium text-red-600 hover:underline dark:text-red-400"
                                     >
@@ -1816,6 +1818,8 @@ new class extends Component
                                         <button
                                             type="button"
                                             wire:click="deleteActivity({{ $activity->id }})"
+                                            wire:loading.attr="disabled"
+                                            wire:target="deletePhase, deleteActivity"
                                             wire:confirm="Are you sure you want to permanently delete this activity and its history?"
                                             class="font-semibold text-red-600 hover:underline dark:text-red-400"
                                         >
