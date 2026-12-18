@@ -3,7 +3,7 @@
     <head>
         @include('partials.head')
     </head>
-    <body class="relative min-h-screen overflow-x-hidden bg-slate-50 text-slate-900 antialiased selection:bg-teal-500/30 selection:text-teal-900 dark:bg-[#090D12] dark:text-slate-100 dark:selection:bg-teal-400/30 dark:selection:text-teal-200">
+    <body class="relative flex min-h-screen flex-col overflow-x-hidden bg-slate-50 text-slate-900 antialiased selection:bg-teal-500/30 selection:text-teal-900 dark:bg-[#090D12] dark:text-slate-100 dark:selection:bg-teal-400/30 dark:selection:text-teal-200">
         
         <!-- Subtle Cyber Grid & Ambient Glow Background (Light & Dark Adaptive) -->
         <div class="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
@@ -16,7 +16,7 @@
         </div>
 
         <!-- Main Centered Viewport -->
-        <div class="flex min-h-svh flex-col items-center justify-center p-4 sm:p-6 md:p-10">
+        <div class="flex flex-1 flex-col items-center justify-center p-4 sm:p-6 md:p-10">
             <div class="w-full max-w-md">
                 
                 <!-- Elevated Cyber/Governance Auth Card -->
@@ -58,6 +58,33 @@
 
             </div>
         </div>
+
+        {{-- DIASPORA Footer --}}
+        <footer class="mt-auto w-full border-t border-slate-200/80 px-4 py-4 dark:border-slate-800">
+            <div class="flex flex-col items-center justify-center gap-1.5 text-center">
+
+                <span class="text-xs text-slate-500 dark:text-slate-400">
+                    Designed and Developed by
+                </span>
+
+                <img
+                    src="{{ asset('LOGO-DSB-light-mode.png') }}"
+                    alt="DIASPORA Sdn. Bhd."
+                    class="h-7 w-auto object-contain dark:hidden"
+                />
+
+                <img
+                    src="{{ asset('LOGO-DSB-dark-mode.png') }}"
+                    alt="DIASPORA Sdn. Bhd."
+                    class="hidden h-7 w-auto object-contain dark:block"
+                />
+
+                <p class="text-xs text-slate-500 dark:text-slate-400">
+                    © {{ date('Y') }} Diaspora Sdn. Bhd. All rights reserved.
+                </p>
+
+            </div>
+        </footer>
 
         @persist('toast')
             <flux:toast.group>

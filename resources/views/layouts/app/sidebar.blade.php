@@ -97,6 +97,10 @@
 
             </flux:sidebar.nav>
 
+                {{-- Implementation Context --}}
+                <div class="px-3 py-3">
+                    <livewire:implementation-year-selector />
+                </div>
             <flux:spacer />
 
             {{-- Bottom Navigation --}}

@@ -11,6 +11,7 @@ class RiskTreatment extends Model
     
 protected $fillable = [
     'company_id',
+    'implementation_year_id',
     'risk_id',
     'description',
     'risk_level',
@@ -42,6 +43,11 @@ protected $fillable = [
     public function company(): BelongsTo
     {
         return $this->belongsTo(Company::class);
+    }
+
+    public function implementationYear(): BelongsTo
+    {
+        return $this->belongsTo(ImplementationYear::class);
     }
 
     public function assignee(): BelongsTo

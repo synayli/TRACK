@@ -38,6 +38,7 @@ return new class extends Migration
 
         // 5. Remove old project and registered-risk relationships.
         Schema::table('risk_treatments', function (Blueprint $table) {
+            $table->dropIndex('risk_treatments_project_id_index');
             $table->dropConstrainedForeignId('project_id');
             $table->dropConstrainedForeignId('risk_record_id');
         });

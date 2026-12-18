@@ -15,8 +15,9 @@ return new class extends Migration
                 'audit_findings_company_project_type_category_number_unique'
             );
 
-            // Remove the project foreign key.
+            // Remove the project foreign key and index.
             $table->dropForeign(['project_id']);
+            $table->dropIndex('audit_findings_project_id_index');
 
             // Remove project_id.
             $table->dropColumn('project_id');

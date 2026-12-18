@@ -10,6 +10,7 @@ class AuditFinding extends Model
 {
     protected $fillable = [
         'company_id',
+        'implementation_year_id',
         'audit_type',
         'auditor',
         'finding_category',
@@ -22,6 +23,11 @@ class AuditFinding extends Model
     public function company(): BelongsTo
     {
         return $this->belongsTo(Company::class);
+    }
+
+    public function implementationYear(): BelongsTo
+    {
+        return $this->belongsTo(ImplementationYear::class);
     }
 
     public function actions(): HasMany

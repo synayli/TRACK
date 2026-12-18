@@ -4,6 +4,7 @@ use App\Models\ProjectActivityActivity;
 use App\Models\Company;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Livewire\Component;
 use Livewire\WithFileUploads;
 use PhpOffice\PhpWord\IOFactory;
@@ -44,58 +45,73 @@ new class extends Component
     public $actualEndDate = '';
     public $progress = 0;
     public $status = '';
+
     // Phase and activity ordering
     public $sortOrder = 0;
+
     // Expanded Project Activity phases
     public array $expandedPhases = [];
     public ?int $selectedCompanyId = null;
-    public $companies = [];
+    public ?int $selectedYearId = null;
+
     public function mount(): void
     {
-        $this->selectedCompanyId = Auth::user()->company_id;
-        $this->companies = Auth::user()->isSuperAdmin()
-            ? Company::where('is_active', true)->orderBy('name')->get()
-            : collect();
-        $this->expandedPhases = ProjectActivity::query()
-            ->where('company_id', $this->companyId())
-            ->where('row_type', 'phase')
-            ->whereHas('children', function ($query) {
-                $query->where('company_id', $this->companyId());
-            })
-            ->pluck('id')
-            ->toArray();
+        $user = Auth::user();
+
+        $this->selectedCompanyId = (int) session(
+            'implementation_company_id',
+            $user->company_id
+        );
+
+        $this->selectedYearId = session('implementation_year_id');
+
+        $this->refreshExpandedPhases();
     }
-    public function updatedSelectedCompanyId(): void
+
+    #[\Livewire\Attributes\On('implementation-context-changed')]
+    public function refreshImplementationContext(): void
     {
-        if (! Auth::user()->isSuperAdmin()) {
-            $this->selectedCompanyId = Auth::user()->company_id;
-            return;
-        }
-        $companyExists = Company::where('is_active', true)
-            ->whereKey($this->selectedCompanyId)
-            ->exists();
-        if (! $companyExists) {
-            $this->selectedCompanyId = Auth::user()->company_id;
-        }
-        $this->expandedPhases = ProjectActivity::query()
-            ->where('company_id', $this->companyId())
-            ->where('row_type', 'phase')
-            ->whereHas('children', function ($query) {
-                $query->where('company_id', $this->companyId());
-            })
-            ->pluck('id')
-            ->toArray();
+        $this->selectedCompanyId = (int) session('implementation_company_id');
+        $this->selectedYearId = session('implementation_year_id');
+
+        $this->refreshExpandedPhases();
     }
+
     private function companyId(): int
     {
         $user = Auth::user();
-        if ($user->isSuperAdmin()) {
-            return Company::where('is_active', true)
-                ->whereKey($this->selectedCompanyId)
-                ->value('id') ?? (int) $user->company_id;
+
+        if (! $user->isSuperAdmin()) {
+            return (int) $user->company_id;
         }
-        return (int) $user->company_id;
+
+        $companyId = Company::whereKey($this->selectedCompanyId)->value('id');
+
+        return $companyId ? (int) $companyId : (int) $user->company_id;
     }
+
+    private function implementationYearId(): int
+    {
+        $year = \App\Models\ImplementationYear::where('company_id', $this->companyId())
+            ->findOrFail($this->selectedYearId);
+
+        return (int) $year->id;
+    }
+
+    private function refreshExpandedPhases(): void
+    {
+        $this->expandedPhases = ProjectActivity::query()
+            ->where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
+            ->where('row_type', 'phase')
+            ->whereHas('children', function ($query) {
+                $query->where('company_id', $this->companyId())
+                    ->where('implementation_year_id', $this->implementationYearId());
+            })
+            ->pluck('id')
+            ->toArray();
+    }
+
     public function togglePhase(int $phaseId): void
     {
         if (in_array($phaseId, $this->expandedPhases)) {
@@ -239,11 +255,15 @@ new class extends Component
         $this->validate([
             'wordImportFile' => 'required|file|mimes:docx|max:10240',
         ]);
-        $companyId = $this->companyId();;
+        $companyId = $this->companyId();
+        $yearId = $this->implementationYearId();
+
         $phases = ProjectActivity::where('company_id', $companyId)
+            ->where('implementation_year_id', $yearId)
             ->where('row_type', 'phase')
             ->get()
             ->keyBy(fn ($phase) => strtoupper(trim($phase->name)));
+
         $wordPath = $this->wordImportFile->getRealPath();
         $zip = new \ZipArchive();
         if ($zip->open($wordPath) === true) {
@@ -276,6 +296,7 @@ new class extends Component
         }
         $document = IOFactory::load($wordPath);
         $existingKeys = ProjectActivity::where('company_id', $companyId)
+            ->where('implementation_year_id', $yearId)
             ->where('row_type', 'activity')
             ->get()
             ->mapWithKeys(fn ($activity) => [
@@ -425,18 +446,21 @@ new class extends Component
         if (empty($this->wordImportPreview)) {
             return;
         }
-        $companyId = $this->companyId();;
+        $companyId = $this->companyId();
+        $yearId = $this->implementationYearId();
         $userId = Auth::id();
         $imported = 0;
         $skipped = 0;
         DB::transaction(function () use (
             $companyId,
+            $yearId,
             $userId,
             &$imported,
             &$skipped
         ) {
             $existingKeys = ProjectActivity::where('company_id', $companyId)
                 ->where('row_type', 'activity')
+                ->where('implementation_year_id', $yearId)
                 ->get()
                 ->mapWithKeys(fn ($activity) => [
                     $activity->parent_id . '|' . mb_strtolower(
@@ -447,6 +471,7 @@ new class extends Component
 
             $sortOrders = ProjectActivity::where('company_id', $companyId)
                 ->where('row_type', 'activity')
+                ->where('implementation_year_id', $yearId)
                 ->selectRaw('parent_id, MAX(sort_order) as max_sort_order')
                 ->groupBy('parent_id')
                 ->pluck('max_sort_order', 'parent_id')
@@ -469,6 +494,7 @@ new class extends Component
 
                 $activity = ProjectActivity::create([
                     'company_id' => $companyId,
+                    'implementation_year_id' => $yearId,
                     'row_type' => 'activity',
                     'parent_id' => $item['phase_id'],
                     'schedule_no' => $item['schedule_no'],
@@ -522,9 +548,13 @@ new class extends Component
             'progress' => 'required|integer|min:0|max:100',
             'status' => 'required|in:plan,in_progress,completed',
         ]);
-        $companyId = $this->companyId();;
+        $companyId = $this->companyId();
+        $yearId = $this->implementationYearId();
+
+
         // Confirm the selected phase belongs to this company.
         $parent = ProjectActivity::where('company_id', $companyId)
+            ->where('implementation_year_id', $yearId)
             ->where('row_type', 'phase')
             ->find($validated['parentId']);
 
@@ -533,14 +563,16 @@ new class extends Component
             return;
         }
 
-        DB::transaction(function () use ($validated, $companyId) {
+        DB::transaction(function () use ($validated, $companyId, $yearId) {
             $lastOrder = ProjectActivity::where('company_id', $companyId)
+                ->where('implementation_year_id', $yearId)
                 ->where('row_type', 'activity')
                 ->where('parent_id', $validated['parentId'])
                 ->max('sort_order');
 
             $activity = ProjectActivity::create([
                 'company_id' => $companyId,
+                'implementation_year_id' => $yearId,
                 'row_type' => 'activity',
                 'parent_id' => $validated['parentId'],
                 'schedule_no' => $validated['scheduleNo'] ?: null,
@@ -571,10 +603,10 @@ new class extends Component
     public function updateActivity(): void
     {
         $this->resetValidation();
-        $activity = ProjectActivity::where(
-            'company_id',
-            $this->companyId()
-        )->findOrFail($this->editingActivityId);
+        $activity = ProjectActivity::where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
+            ->findOrFail($this->editingActivityId);
+
         if ($activity->row_type !== 'activity') {
             abort(403, 'Phases cannot be edited.');
         }
@@ -646,12 +678,17 @@ new class extends Component
             'phaseScheduleNo' => 'nullable|string|max:50',
         ]);
         $companyId = $this->companyId();
-        DB::transaction(function () use ($validated, $companyId) {
+        $yearId = $this->implementationYearId();
+
+        DB::transaction(function () use ($validated, $companyId, $yearId) {
             $lastOrder = ProjectActivity::where('company_id', $companyId)
+                ->where('implementation_year_id', $yearId)
                 ->where('row_type', 'phase')
                 ->max('sort_order');
+
             $phase = ProjectActivity::create([
                 'company_id' => $companyId,
+                'implementation_year_id' => $yearId,
                 'row_type' => 'phase',
                 'parent_id' => null,
                 'schedule_no' => $validated['phaseScheduleNo'] ?: null,
@@ -672,6 +709,7 @@ new class extends Component
     public function editPhase(int $id): void
     {
         $phase = ProjectActivity::where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
             ->where('row_type', 'phase')
             ->findOrFail($id);
         $this->resetValidation();
@@ -687,6 +725,7 @@ new class extends Component
     {
         $this->resetValidation();
         $phase = ProjectActivity::where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
             ->where('row_type', 'phase')
             ->findOrFail($this->editingPhaseId);
         $validated = $this->validate([
@@ -732,6 +771,7 @@ new class extends Component
             abort(422, 'Progress must be a whole number between 0 and 100.');
         }
         $activity = ProjectActivity::where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
             ->where('row_type', 'activity')
             ->findOrFail($id);
         $oldValues = [
@@ -780,8 +820,10 @@ new class extends Component
             abort(422, 'Invalid activity status.');
         }
         $activity = ProjectActivity::where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
             ->where('row_type', 'activity')
             ->findOrFail($id);
+
         $oldValues = [
             'status' => $activity->status,
             'progress' => (int) $activity->progress,
@@ -829,10 +871,9 @@ new class extends Component
     // Load an existing phase or activity for editing
     public function editActivity(int $id): void
     {
-        $activity = ProjectActivity::where(
-            'company_id',
-            $this->companyId()
-        )->findOrFail($id);
+        $activity = ProjectActivity::where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
+            ->findOrFail($id);
         if ($activity->row_type !== 'activity') {
             abort(403, 'Phases cannot be edited.');
         }
@@ -841,7 +882,9 @@ new class extends Component
         $this->rowType = 'activity';
         $this->parentId = $activity->parent_id ?? '';
         $this->scheduleNo = $activity->schedule_no
-            ?: (chr(97 + ProjectActivity::where('parent_id', $activity->parent_id)
+            ?: (chr(97 + ProjectActivity::where('company_id', $this->companyId())
+                ->where('implementation_year_id', $this->implementationYearId())
+                ->where('parent_id', $activity->parent_id)
                 ->where('row_type', 'activity')
                 ->where(function ($query) use ($activity) {
                     $query->where('sort_order', '<', $activity->sort_order)
@@ -869,15 +912,23 @@ new class extends Component
     public function deletePhase(int $id): void
     {
         $phase = ProjectActivity::where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
             ->where('row_type', 'phase')
-            ->with('children')
+            ->with(['children' => function ($query) {
+                $query->where('company_id', $this->companyId())
+                    ->where('implementation_year_id', $this->implementationYearId());
+            }])
             ->findOrFail($id);
 
         DB::transaction(function () use ($phase) {
             foreach ($phase->children as $activity) {
                 $activity->activities()->delete();
                 $activity->assignees()->delete();
-                $activity->evidences()->delete();
+
+                foreach ($activity->evidences as $evidence) {
+                    Storage::disk('local')->delete($evidence->file_path);
+                    $evidence->delete();
+                }
 
                 $activity->delete();
             }
@@ -903,13 +954,19 @@ new class extends Component
     public function deleteActivity(int $id): void
     {
         $activity = ProjectActivity::where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
             ->where('row_type', 'activity')
             ->findOrFail($id);
+
         DB::transaction(function () use ($activity) {
             // Delete related history and legacy records first.
             $activity->activities()->delete();
             $activity->assignees()->delete();
-            $activity->evidences()->delete();
+
+            foreach ($activity->evidences as $evidence) {
+                Storage::disk('local')->delete($evidence->file_path);
+                $evidence->delete();
+            }
 
             // Delete the activity.
             $activity->delete();
@@ -926,10 +983,10 @@ new class extends Component
     // Calculate activity summary
     public function getSummaryProperty(): array
     {
-        $activities = ProjectActivity::where(
-            'company_id',
-            $this->companyId()
-        )->where('row_type', 'activity');
+        $activities = ProjectActivity::where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
+            ->where('row_type', 'activity');
+
         $overdue = (clone $activities)
             ->whereNotIn('status', ['completed'])
             ->whereNotNull('actual_start_date')
@@ -1091,11 +1148,14 @@ new class extends Component
                 ]
             );
         }
-        // Get company phases and activities
+
+        // Get company phases and activities for the selected implementation year
         $phases = ProjectActivity::where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
             ->where('row_type', 'phase')
             ->with(['children' => function ($query) {
                 $query->where('company_id', $this->companyId())
+                    ->where('implementation_year_id', $this->implementationYearId())
                     ->orderBy('sort_order');
             }])
             ->orderBy('sort_order')
@@ -1171,10 +1231,18 @@ new class extends Component
             }
         }
 
-        // Download Word document
-        $fileName = 'Implementation_Schedule_' .
-            preg_replace('/[^A-Za-z0-9_-]/', '_', $companyName) .
-            '_' . now()->format('Ymd') . '.docx';
+       // Download Word document
+        $implementationYear = \App\Models\ImplementationYear::findOrFail(
+            $this->implementationYearId()
+        )->year;
+
+        $safeCompanyName = preg_replace('/[^A-Za-z0-9_-]/', '_', $companyName);
+
+        $fileName = 'Implementation Schedule_' .
+            $safeCompanyName .
+            '(' . $implementationYear . ')_' .
+            now()->format('d-m-Y') . '.docx';
+
         $filePath = tempnam(sys_get_temp_dir(), 'track_');
         $writer = \PhpOffice\PhpWord\IOFactory::createWriter(
             $phpWord,
@@ -1193,10 +1261,12 @@ new class extends Component
     {
         return ProjectActivity::query()
             ->where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
             ->where('row_type', 'phase')
             ->with([
                 'children' => function ($query) {
                     $query->where('company_id', $this->companyId())
+                        ->where('implementation_year_id', $this->implementationYearId())
                         ->when(trim($this->search) !== '', function ($q) {
                             $search = trim($this->search);
                             $q->where(function ($childQuery) use ($search) {
@@ -1226,23 +1296,6 @@ new class extends Component
             <p class="mt-1 text-sm text-gray-600 dark:text-gray-400">
                 Manage project implementation phases and activities.
             </p>
-            @if (Auth::user()->isSuperAdmin())
-                <div class="mt-4 max-w-xs">
-                    <label for="selectedCompanyId"
-                        class="mb-2 block text-sm font-semibold text-[#263B33] dark:text-[#E4EEE8]">
-                        Viewing Company
-                    </label>
-                    <select id="selectedCompanyId"
-                        wire:model.live="selectedCompanyId"
-                        class="w-full rounded-xl border border-[#DCE9E1] bg-white px-4 py-3 text-sm text-[#263B33] shadow-sm focus:border-[#286B57] focus:ring-[#286B57] dark:border-[#35483E] dark:bg-[#22332B] dark:text-white">
-                        @foreach ($companies as $company)
-                            <option value="{{ $company->id }}">
-                                {{ $company->name }}
-                            </option>
-                        @endforeach
-                    </select>
-                </div>
-            @endif
         </div>
         <div class="flex flex-col gap-3 sm:w-auto">
             <div class="flex items-center gap-2">
@@ -1861,7 +1914,8 @@ new class extends Component
             <div class="my-8 max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-xl border border-gray-200 bg-white p-6 shadow-xl dark:border-gray-700 dark:bg-[#1B2A21]">
                 @php
                     $editingActivity = $editingActivityId
-                        ? \App\Models\ProjectActivity::where('company_id', $this->companyId())
+                       ? \App\Models\ProjectActivity::where('company_id', $this->companyId())
+                            ->where('implementation_year_id', $this->implementationYearId())
                             ->with('activities.user')
                             ->find($editingActivityId)
                         : null;

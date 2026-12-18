@@ -18,13 +18,22 @@ return new class extends Migration
         });
 
         // Link each existing treatment to its matching Risk Register record.
-        DB::statement('
-            UPDATE risk_treatments
-            INNER JOIN risks
-                ON risk_treatments.project_id = risks.project_id
-                AND risk_treatments.risk_id = risks.risk_id
-            SET risk_treatments.risk_record_id = risks.id
-        ');
+        DB::table('risk_treatments')
+            ->whereNull('risk_record_id')
+            ->orderBy('id')
+            ->get(['id', 'project_id', 'risk_id'])
+            ->each(function ($treatment) {
+                $riskId = DB::table('risks')
+                    ->where('project_id', $treatment->project_id)
+                    ->where('risk_id', $treatment->risk_id)
+                    ->value('id');
+
+                if ($riskId !== null) {
+                    DB::table('risk_treatments')
+                        ->where('id', $treatment->id)
+                        ->update(['risk_record_id' => $riskId]);
+                }
+            });
     }
 
     public function down(): void

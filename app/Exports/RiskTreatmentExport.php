@@ -14,7 +14,7 @@ use PhpOffice\PhpSpreadsheet\Style\ConditionalFormatting\ConditionalFormatValueO
 
 class RiskTreatmentExport
 {
-    public static function generateExcel(int $companyId): string
+    public static function generateExcel(int $companyId, int $yearId): string
     {
         $spreadsheet = new Spreadsheet();
         $sheet = $spreadsheet->getActiveSheet();
@@ -45,6 +45,7 @@ class RiskTreatmentExport
         // Retrieve all records belonging to the logged-in company
         $risks = RiskTreatment::query()
             ->where('company_id', $companyId)
+            ->where('implementation_year_id', $yearId)
             ->with('assignee')
             ->orderBy('id')
             ->get();

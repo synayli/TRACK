@@ -10,6 +10,7 @@ class ProjectActivity extends Model
 {
     protected $fillable = [
         'company_id',
+        'implementation_year_id',
 
         // Existing fields (temporary during redesign)
         'activity_code',
@@ -80,6 +81,11 @@ class ProjectActivity extends Model
     public function company(): BelongsTo
     {
         return $this->belongsTo(Company::class);
+    }
+
+    public function implementationYear(): BelongsTo
+    {
+        return $this->belongsTo(ImplementationYear::class);
     }
 
     // A phase can contain multiple activities.

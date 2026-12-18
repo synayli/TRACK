@@ -5,35 +5,52 @@ use App\Models\AuditFinding;
 use App\Models\ProjectActivity;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Component;
+
 new class extends Component
 {
-    public string $selectedCompanyId = '';
-    public function mount(): void
-    {
-        $this->selectedCompanyId = (string) Auth::user()->company_id;
-    }
-    public function updatedSelectedCompanyId($value): void
-    {
-        abort_unless(Auth::user()->isSuperAdmin(), 403);
-        Company::query()
-            ->whereNotIn('id', [2, 3])
-            ->findOrFail($value);
-    }
+
     public function with(): array
     {
         $user = Auth::user();
-        $companyId = $user->company_id;
+
+        $companyId = (int) session(
+            'implementation_company_id',
+            $user->company_id
+        );
+
         if ($user->isSuperAdmin()) {
-            $companyId = $this->selectedCompanyId;
+            Company::where('is_active', true)->findOrFail($companyId);
+        } else {
+            $companyId = $user->company_id;
         }
+
         $today = today();
+
+        $year = \App\Models\ImplementationYear::where('company_id', $companyId)
+            ->whereKey(session('implementation_year_id'))
+            ->first();
+
+        $year ??= \App\Models\ImplementationYear::where('company_id', $companyId)
+            ->orderByDesc('year')
+            ->firstOrFail();
+
+        $yearId = $year->id;
+
+        session([
+            'implementation_company_id' => $companyId,
+            'implementation_year_id' => $yearId,
+        ]);
+
         // =========================================
         // 1. Retrieve company records
         // =========================================
 
-        $risks = RiskTreatment::where('company_id', $companyId)->get();
+        $risks = RiskTreatment::where('company_id', $companyId)
+            ->where('implementation_year_id', $yearId)
+            ->get();
 
         $findings = AuditFinding::where('company_id', $companyId)
+            ->where('implementation_year_id', $yearId)
             ->with('actions')
             ->get();
 
@@ -42,10 +59,12 @@ new class extends Component
         );
 
         $activities = ProjectActivity::where('company_id', $companyId)
+            ->where('implementation_year_id', $yearId)
             ->where('row_type', 'activity')
             ->get();
 
         $phases = ProjectActivity::where('company_id', $companyId)
+            ->where('implementation_year_id', $yearId)
             ->where('row_type', 'phase')
             ->with('children')
             ->orderBy('sort_order')
@@ -323,12 +342,6 @@ new class extends Component
             ? (int) round($progressSum / $total)
             : 0;
         return [
-            'companies' => Auth::user()->isSuperAdmin()
-                ? Company::query()
-                    ->whereNotIn('id', [2, 3])
-                    ->orderBy('name')
-                    ->get(['id', 'name'])
-                : collect(),
             'riskStats' => $riskStats,
             'auditStats' => $auditStats,
             'activityStats' => $activityStats,
@@ -357,50 +370,11 @@ new class extends Component
         <h1 class="text-2xl font-bold text-[#204D3D] dark:text-[#D9E9DF]">
             TRACK Dashboard
         </h1>
-        @if (auth()->user()->isSuperAdmin())
-            <div class="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center">
-                <div class="flex items-center gap-2.5 shrink-0">
-                    <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#E5F0E9] text-[#286B57] dark:bg-[#294638] dark:text-[#B7ED4B]">
-                        <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M3 21h18" />
-                            <path d="M5 21V7l8-4v18" />
-                            <path d="M19 21V11l-6-4" />
-                            <path d="M9 9v.01M9 12v.01M9 15v.01M9 18v.01M16 13v.01M16 16v.01M16 19v.01" />
-                        </svg>
-                    </div>
-                    <div>
-                        <p class="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
-                            Company View
-                        </p>
-                        <p class="text-sm font-semibold text-[#204D3D] dark:text-[#D9E9DF]">
-                            Select company
-                        </p>
-                    </div>
-                </div>
-                <div class="relative w-full sm:w-72">
-                    <select
-                        wire:model.live="selectedCompanyId"
-                        class="w-full appearance-none rounded-lg border border-[#D5E3DA] bg-white py-2.5 pl-3 pr-10 text-sm font-medium text-[#263B33] shadow-sm outline-none transition hover:border-[#286B57] focus:border-[#286B57] focus:ring-2 focus:ring-[#286B57]/20 dark:border-[#466453] dark:bg-[#24382C] dark:text-white"
-                    >
-                        @foreach ($companies as $company)
-                            <option value="{{ $company->id }}">
-                                {{ $company->name }}
-                            </option>
-                        @endforeach
-                    </select>
-                    <div class="pointer-events-none absolute inset-y-0 right-3 flex items-center text-[#668174] dark:text-[#B7ED4B]">
-                        <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="m7 10 5 5 5-5" />
-                        </svg>
-                    </div>
-                </div>
-            </div>
-        @endif
+
         <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
             Overall overview of your company's risk treatments, audit findings and project activities.
         </p>
     </div>
-
 
     {{-- ========================================= --}}
     {{-- OVERALL TRACK PROGRESS --}}

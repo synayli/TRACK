@@ -11,7 +11,7 @@ Route::get('/', function () {
         : redirect()->route('login');
 })->name('home');
 
-Route::middleware(['auth', 'force-password-change', 'verified'])->group(function () {
+Route::middleware(['auth', 'force-password-change'])->group(function () {
     Route::livewire('dashboard', 'dashboard.index')->name('dashboard');
 });
 

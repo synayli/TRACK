@@ -35,10 +35,12 @@ return new class extends Migration
         });
 
         // Convert the old status column to support the new options.
-        DB::statement("
-            ALTER TABLE project_activities
-            MODIFY status VARCHAR(30) NOT NULL DEFAULT 'plan'
-        ");
+        if (DB::connection()->getDriverName() === 'mysql') {
+            DB::statement("
+                ALTER TABLE project_activities
+                MODIFY status VARCHAR(30) NOT NULL DEFAULT 'plan'
+            ");
+        }
 
         // Preserve the existing activity's actual start date.
         DB::statement("
@@ -48,13 +50,25 @@ return new class extends Migration
         ");
 
         // Convert the old start-to-target date gap into duration.
-        DB::statement("
-            UPDATE project_activities
-            SET duration_days = DATEDIFF(target_date, start_date)
-            WHERE start_date IS NOT NULL
-              AND target_date IS NOT NULL
-              AND target_date >= start_date
-        ");
+        if (DB::connection()->getDriverName() === 'sqlite') {
+            DB::statement("
+                UPDATE project_activities
+                SET duration_days = CAST(
+                    julianday(target_date) - julianday(start_date) AS INTEGER
+                )
+                WHERE start_date IS NOT NULL
+                AND target_date IS NOT NULL
+                AND target_date >= start_date
+            ");
+        } else {
+            DB::statement("
+                UPDATE project_activities
+                SET duration_days = DATEDIFF(target_date, start_date)
+                WHERE start_date IS NOT NULL
+                AND target_date IS NOT NULL
+                AND target_date >= start_date
+            ");
+        }
 
         // Map old statuses to the new three options.
         DB::statement("
@@ -79,16 +93,18 @@ return new class extends Migration
             END
         ");
 
-        DB::statement("
-            ALTER TABLE project_activities
-            MODIFY status ENUM(
-                'not_started',
-                'in_progress',
-                'pending_verification',
-                'completed',
-                'on_hold'
-            ) NOT NULL DEFAULT 'not_started'
-        ");
+        if (DB::connection()->getDriverName() === 'mysql') {
+            DB::statement("
+                ALTER TABLE project_activities
+                MODIFY status ENUM(
+                    'not_started',
+                    'in_progress',
+                    'pending_verification',
+                    'completed',
+                    'on_hold'
+                ) NOT NULL DEFAULT 'not_started'
+            ");
+        }
 
         Schema::table('project_activities', function (Blueprint $table) {
             $table->dropConstrainedForeignId('parent_id');

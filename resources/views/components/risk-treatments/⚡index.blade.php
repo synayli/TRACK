@@ -24,25 +24,25 @@ new class extends Component
 
     public ?int $selectedCompanyId = null;
 
+    public ?int $selectedYearId = null;
+
     public function mount(): void
     {
-        $this->selectedCompanyId = auth()->user()->company_id;
+        $user = auth()->user();
+
+        $this->selectedCompanyId = (int) session(
+            'implementation_company_id',
+            $user->company_id
+        );
+
+        $this->selectedYearId = session('implementation_year_id');
     }
 
-    public function updatedSelectedCompanyId(): void
+    #[\Livewire\Attributes\On('implementation-context-changed')]
+    public function refreshImplementationContext(): void
     {
-        if (! auth()->user()->isSuperAdmin()) {
-            $this->selectedCompanyId = auth()->user()->company_id;
-            return;
-        }
-
-        $companyExists = Company::where('is_active', true)
-            ->whereKey($this->selectedCompanyId)
-            ->exists();
-
-        if (! $companyExists) {
-            $this->selectedCompanyId = auth()->user()->company_id;
-        }
+        $this->selectedCompanyId = (int) session('implementation_company_id');
+        $this->selectedYearId = session('implementation_year_id');
 
         $this->resetPage();
     }
@@ -51,13 +51,23 @@ new class extends Component
     {
         $user = auth()->user();
 
-        if ($user->isSuperAdmin()) {
-            return Company::where('is_active', true)
-                ->whereKey($this->selectedCompanyId)
-                ->value('id') ?? (int) $user->company_id;
+        if (! $user->isSuperAdmin()) {
+            return (int) $user->company_id;
         }
 
-        return (int) $user->company_id;
+        return (int) (
+            Company::where('is_active', true)
+                ->whereKey(session('implementation_company_id'))
+                ->value('id') ?? $user->company_id
+        );
+    }
+
+    private function implementationYearId(): int
+    {
+        return (int) \App\Models\ImplementationYear::where(
+            'company_id',
+            $this->companyId()
+        )->findOrFail($this->selectedYearId)->id;
     }
 
     public bool $showCreateModal = false;
@@ -272,6 +282,7 @@ new class extends Component
         $validated['revised_target_date'] = $validated['revised_target_date'] ?: null;
 
         $validated['company_id'] = $this->companyId();
+        $validated['implementation_year_id'] = $this->implementationYearId();
 
         DB::transaction(function () use ($validated) {
             $risk = RiskTreatment::create($validated);
@@ -302,6 +313,7 @@ new class extends Component
             'activities.user',
         ])
             ->where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
             ->findOrFail($id);
 
         $this->editingRiskId = $risk->id;
@@ -338,6 +350,7 @@ new class extends Component
         $validated['assigned_to'] = null;
 
         $risk = RiskTreatment::where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
             ->findOrFail($this->editingRiskId);
 
         $oldValues = $risk->only(array_keys($validated));
@@ -392,6 +405,7 @@ new class extends Component
         }
 
         $risk = RiskTreatment::where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
             ->findOrFail($id);
 
         $oldValues = [
@@ -446,6 +460,7 @@ new class extends Component
         }
 
         $risk = RiskTreatment::where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
             ->findOrFail($id);
 
         $oldValues = [
@@ -502,6 +517,7 @@ new class extends Component
         }
 
         $risk = RiskTreatment::where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
             ->findOrFail($id);
 
         $oldValue = $risk->residual_risk;
@@ -532,8 +548,9 @@ new class extends Component
     public function deleteRisk(int $id): void
     {
         $risk = RiskTreatment::where('company_id', $this->companyId())
-            ->with('evidence')
-            ->findOrFail($id);
+            ->where('implementation_year_id', $this->implementationYearId())
+                    ->with('evidence')
+                    ->findOrFail($id);
 
         $filePaths = $risk->evidence
             ->pluck('file_path')
@@ -554,6 +571,7 @@ new class extends Component
     public function deleteEvidence(int $evidenceId): void
     {
         $risk = RiskTreatment::where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
             ->findOrFail($this->editingRiskId);
 
         $evidence = \App\Models\RiskTreatmentEvidence::query()
@@ -677,6 +695,7 @@ new class extends Component
             // Load existing records belonging to this company only.
             $existingTreatments = RiskTreatment::query()
                 ->where('company_id', $companyId)
+                ->where('implementation_year_id', $this->implementationYearId())
                 ->with('assignee')
                 ->get();
 
@@ -833,7 +852,7 @@ new class extends Component
                         'required',
                         Rule::in(['no_issue', 'open', 'resolved']),
                     ],
-                    
+
                     'issue_blocker' => ['nullable', 'string'],
                     'action_resolution' => ['nullable', 'string'],
                     'evidence_reference' => ['nullable', 'string', 'max:255'],
@@ -918,11 +937,12 @@ new class extends Component
         }
 
         $companyId = $this->companyId();
+        $yearId = $this->implementationYearId();
         $importedCount = 0;
         $skippedCount = 0;
 
         try {
-            DB::transaction(function () use ($companyId, &$importedCount, &$skippedCount) {
+            DB::transaction(function () use ($companyId, $yearId, &$importedCount, &$skippedCount) {
                 foreach ($this->importPreview as $row) {
                     // Skip records that already exist or duplicate another uploaded row.
                     if ($row['duplicate']) {
@@ -938,6 +958,7 @@ new class extends Component
 
                     // Always assign the logged-in user's company.
                     $data['company_id'] = $companyId;
+                    $data['implementation_year_id'] = $yearId;
 
                     $risk = RiskTreatment::create($data);
 
@@ -960,10 +981,11 @@ new class extends Component
                 $importedCount.' risk treatment record(s) imported successfully.'
             );
         } catch (\Throwable $e) {
+            report($e);
+
             session()->flash(
-                'success',
-                $importedCount.' risk treatment record(s) imported successfully. '
-                .$skippedCount.' duplicate(s) skipped.'
+                'error',
+                'Import failed. No records were imported. Please check the file and try again.'
             );
         }
     }
@@ -972,6 +994,7 @@ new class extends Component
     {
         $risks = RiskTreatment::query()
             ->where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
             ->exists();
 
         if (! $risks) {
@@ -984,11 +1007,21 @@ new class extends Component
 
         $companyName = Company::find($companyId)?->name ?? 'Company';
 
-        $path = RiskTreatmentExport::generateExcel($companyId);
+        $path = RiskTreatmentExport::generateExcel(
+            $companyId,
+            $this->implementationYearId()
+        );
+
+        $implementationYear = \App\Models\ImplementationYear::findOrFail(
+            $this->implementationYearId()
+        )->year;
 
         $safeCompanyName = preg_replace('/[^A-Za-z0-9_-]+/', '_', trim($companyName));
 
-        $fileName = 'Risk Treatment Plan - ' . $safeCompanyName . '.xlsx';
+        $fileName = 'Risk Treatment Plan_' .
+            $safeCompanyName .
+            '(' . $implementationYear . ')_' .
+            now()->format('d-m-Y') . '.xlsx';
 
         return response()
             ->download($path, $fileName)
@@ -999,6 +1032,7 @@ new class extends Component
     {
         $query = RiskTreatment::query()
             ->where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
             ->with(['assignee'])
             ->when($this->search, function ($query) {
                 $query->where(function ($q) {
@@ -1035,8 +1069,8 @@ new class extends Component
         $risks = $query->orderBy('id', 'asc')->paginate(10);
 
         $allRisks = RiskTreatment::query()
-            ->where('company_id', $this->companyId());
-
+            ->where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId());
         // Define the four summary statistics for each risk level.
         $riskLevelSummary = function (string $level) use ($allRisks): array {
         $levelRisks = (clone $allRisks)->where('risk_level', $level);
@@ -1067,9 +1101,6 @@ new class extends Component
         $mediumSummary = $riskLevelSummary('medium');
 
         return [
-            'companies' => auth()->user()->isSuperAdmin()
-                ? Company::where('is_active', true)->orderBy('name')->get()
-                : collect(),
 
             'risks' => $risks,
 
@@ -1078,7 +1109,7 @@ new class extends Component
                 ->get(),
 
             'totalRisks' => (clone $allRisks)->count(),
-            
+
             // Summary statistics grouped by risk level.
             'veryHighSummary' => $veryHighSummary,
             'highSummary' => $highSummary,
@@ -1159,25 +1190,6 @@ new class extends Component
                 <p class="mt-2 text-sm text-[#829188] dark:text-[#A4B5AB]">
                     Identify, monitor and manage risks and their treatment actions.
                 </p>
-
-                @if (auth()->user()->isSuperAdmin())
-                    <div class="mt-4 max-w-xs">
-                        <label for="selectedCompanyId"
-                            class="mb-2 block text-sm font-semibold text-[#263B33] dark:text-[#E4EEE8]">
-                            Viewing Company
-                        </label>
-
-                        <select id="selectedCompanyId"
-                            wire:model.live="selectedCompanyId"
-                            class="w-full rounded-xl border border-[#DCE9E1] bg-white px-4 py-3 text-sm text-[#263B33] shadow-sm focus:border-[#286B57] focus:ring-[#286B57] dark:border-[#35483E] dark:bg-[#22332B] dark:text-white">
-                            @foreach ($companies as $company)
-                                <option value="{{ $company->id }}">
-                                    {{ $company->name }}
-                                </option>
-                            @endforeach
-                        </select>
-                    </div>
-                @endif
             </div>
 
             <div class="flex flex-wrap items-center gap-3">
@@ -1204,7 +1216,7 @@ new class extends Component
                 {{ session('success') }}
             </div>
         @endif
-        
+
         {{-- RTP Summary --}}
         <div class="space-y-5">
 
@@ -1405,12 +1417,12 @@ new class extends Component
             </div>
 
             {{-- Search and Filters --}}
-            <div class="grid grid-cols-1 gap-3 border-b border-[#E8EFEB] bg-[#F3F7F5] p-5 dark:border-[#35483E] 
+            <div class="grid grid-cols-1 gap-3 border-b border-[#E8EFEB] bg-[#F3F7F5] p-5 dark:border-[#35483E]
             dark:bg-[#17251D] md:grid-cols-2 xl:grid-cols-2">
                 <input type="text"
                     wire:model.live.debounce.300ms="search"
                     placeholder="Search risk ID or description..."
-                    class="w-full rounded-xl border border-[#DCE7E0] bg-white px-4 py-3 text-sm outline-none 
+                    class="w-full rounded-xl border border-[#DCE7E0] bg-white px-4 py-3 text-sm outline-none
                     focus:border-[#75A892] dark:border-[#45594E] dark:bg-[#192820] md:col-span-2" />
 
                 <select wire:model.live="statusFilter"
@@ -1425,7 +1437,7 @@ new class extends Component
                 </select>
 
                 <select wire:model.live="levelFilter"
-                    class="w-full rounded-xl border border-[#DCE7E0] bg-white px-4 py-3 text-sm 
+                    class="w-full rounded-xl border border-[#DCE7E0] bg-white px-4 py-3 text-sm
                     dark:border-[#45594E] dark:bg-[#192820]">
                     <option value="">All Risk Levels</option>
                     <option value="very_high">Very High</option>
@@ -1994,9 +2006,12 @@ new class extends Component
     @if ($showEditModal && $editingRiskId)
         @php
             $editingRisk = \App\Models\RiskTreatment::with([
-                'evidence.uploader',
-                'activities.user',
-            ])->find($editingRiskId);
+            'evidence.uploader',
+            'activities.user',
+        ])
+            ->where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
+            ->find($editingRiskId);
         @endphp
 
         <div class="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[#17231E]/55 p-4 backdrop-blur-sm"

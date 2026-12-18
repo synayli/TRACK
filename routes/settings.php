@@ -9,7 +9,7 @@ Route::middleware(['auth', 'force-password-change'])->group(function () {
         ->name('profile.edit');
 });
 
-Route::middleware(['auth', 'verified', 'force-password-change'])->group(function () {
+Route::middleware(['auth', 'force-password-change'])->group(function () {
     Route::livewire('settings/appearance', 'pages::settings.appearance')
         ->name('appearance.edit');
 });

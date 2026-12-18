@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
 {
+
     public function up(): void
     {
         // Add company_id only if it does not already exist.
@@ -23,23 +24,23 @@ return new class extends Migration
             ->whereNull('company_id')
             ->update(['company_id' => 1]);
 
-        // Ensure company_id is mandatory and has its foreign key.
-        $companyForeignKey = DB::selectOne("
-            SELECT CONSTRAINT_NAME
-            FROM information_schema.KEY_COLUMN_USAGE
-            WHERE TABLE_SCHEMA = DATABASE()
-              AND TABLE_NAME = 'project_activities'
-              AND COLUMN_NAME = 'company_id'
-              AND REFERENCED_TABLE_NAME = 'companies'
-            LIMIT 1
-        ");
+        // Make company_id mandatory.
+        Schema::table('project_activities', function (Blueprint $table) {
+            $table->unsignedBigInteger('company_id')
+                ->nullable(false)
+                ->change();
+        });
 
-        if (!$companyForeignKey) {
-            DB::statement("
-                ALTER TABLE project_activities
-                MODIFY company_id BIGINT UNSIGNED NOT NULL
-            ");
+        // Check whether the company foreign key already exists.
+        $foreignKeys = Schema::getForeignKeys('project_activities');
 
+        $companyForeignKey = collect($foreignKeys)->first(
+            fn ($foreignKey) =>
+                in_array('company_id', $foreignKey['columns'], true)
+                && $foreignKey['foreign_table'] === 'companies'
+        );
+
+        if (! $companyForeignKey) {
             Schema::table('project_activities', function (Blueprint $table) {
                 $table->foreign('company_id')
                     ->references('id')
@@ -48,54 +49,48 @@ return new class extends Migration
             });
         }
 
-        // Drop the project foreign key FIRST.
-        $projectForeignKey = DB::selectOne("
-            SELECT CONSTRAINT_NAME
-            FROM information_schema.KEY_COLUMN_USAGE
-            WHERE TABLE_SCHEMA = DATABASE()
-              AND TABLE_NAME = 'project_activities'
-              AND COLUMN_NAME = 'project_id'
-              AND REFERENCED_TABLE_NAME = 'projects'
-            LIMIT 1
-        ");
+        // Drop the old project foreign key first.
+        $projectForeignKey = collect($foreignKeys)->first(
+            fn ($foreignKey) =>
+                in_array('project_id', $foreignKey['columns'], true)
+                && $foreignKey['foreign_table'] === 'projects'
+        );
 
         if ($projectForeignKey) {
-            DB::statement("
-                ALTER TABLE project_activities
-                DROP FOREIGN KEY project_activities_project_id_foreign
-            ");
+            Schema::table('project_activities', function (Blueprint $table) use ($projectForeignKey) {
+                $table->dropForeign(['project_id']);
+            });
         }
 
-        // Now the old project-based unique index can be removed.
-        $oldIndex = DB::selectOne("
-            SELECT INDEX_NAME
-            FROM information_schema.STATISTICS
-            WHERE TABLE_SCHEMA = DATABASE()
-              AND TABLE_NAME = 'project_activities'
-              AND INDEX_NAME = 'project_activities_project_id_activity_code_unique'
-            LIMIT 1
-        ");
+        // Inspect existing indexes.
+        $indexes = Schema::getIndexes('project_activities');
+
+        // Remove the old project-based unique index.
+        $oldIndex = collect($indexes)->first(
+            fn ($index) =>
+                $index['name'] === 'project_activities_project_id_activity_code_unique'
+        );
 
         if ($oldIndex) {
-            DB::statement("
-                ALTER TABLE project_activities
-                DROP INDEX project_activities_project_id_activity_code_unique
-            ");
+            Schema::table('project_activities', function (Blueprint $table) {
+                $table->dropUnique('project_activities_project_id_activity_code_unique');
+            });
         }
 
-        // Add company-based activity-code uniqueness.
-        $newIndex = DB::selectOne("
-            SELECT INDEX_NAME
-            FROM information_schema.STATISTICS
-            WHERE TABLE_SCHEMA = DATABASE()
-              AND TABLE_NAME = 'project_activities'
-              AND INDEX_NAME = 'project_activities_company_id_activity_code_unique'
-            LIMIT 1
-        ");
+        // Add company-based activity-code uniqueness if missing.
+        $indexes = Schema::getIndexes('project_activities');
 
-        if (!$newIndex) {
+        $newIndex = collect($indexes)->first(
+            fn ($index) =>
+                $index['name'] === 'project_activities_company_id_activity_code_unique'
+        );
+
+        if (! $newIndex) {
             Schema::table('project_activities', function (Blueprint $table) {
-                $table->unique(['company_id', 'activity_code']);
+                $table->unique(
+                    ['company_id', 'activity_code'],
+                    'project_activities_company_id_activity_code_unique'
+                );
             });
         }
 

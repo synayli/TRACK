@@ -22,33 +22,19 @@ new class extends Component
     public string $auditTypeFilter = 'all';
     public string $statusFilter = 'all';
 
-    public ?int $selectedCompanyId = null;
-
-    public $companies = [];
+    public ?int $selectedYearId = null;
 
     public function mount(): void
     {
-        $this->selectedCompanyId = auth()->user()->company_id;
+        $user = auth()->user();
 
-        $this->companies = auth()->user()->isSuperAdmin()
-            ? Company::where('is_active', true)->orderBy('name')->get()
-            : collect();
+        $this->selectedYearId = session('implementation_year_id');
     }
 
-    public function updatedSelectedCompanyId(): void
+    #[\Livewire\Attributes\On('implementation-context-changed')]
+    public function refreshImplementationContext(): void
     {
-        if (! auth()->user()->isSuperAdmin()) {
-            $this->selectedCompanyId = auth()->user()->company_id;
-            return;
-        }
-
-        $companyExists = Company::where('is_active', true)
-            ->whereKey($this->selectedCompanyId)
-            ->exists();
-
-        if (! $companyExists) {
-            $this->selectedCompanyId = auth()->user()->company_id;
-        }
+        $this->selectedYearId = session('implementation_year_id');
 
         $this->resetPage();
 
@@ -69,13 +55,23 @@ new class extends Component
     {
         $user = auth()->user();
 
-        if ($user->isSuperAdmin()) {
-            return Company::where('is_active', true)
-                ->whereKey($this->selectedCompanyId)
-                ->value('id') ?? (int) $user->company_id;
+        if (! $user->isSuperAdmin()) {
+            return (int) $user->company_id;
         }
 
-        return (int) $user->company_id;
+        return (int) (
+            Company::where('is_active', true)
+                ->whereKey(session('implementation_company_id'))
+                ->value('id') ?? $user->company_id
+        );
+    }
+
+    private function implementationYearId(): int
+    {
+        return (int) \App\Models\ImplementationYear::where(
+            'company_id',
+            $this->companyId()
+        )->findOrFail($this->selectedYearId)->id;
     }
 
     public $selectedAuditType = null;
@@ -216,11 +212,6 @@ new class extends Component
 
             if (count($distinctDates) > 1) {
                 $warnings[] = 'Multiple different completion dates found. No date will be assigned automatically.';
-            } elseif (
-                count($originalDates) > 1 &&
-                count($distinctDates) === 1
-            ) {
-                $warnings[] = 'Repeated identical completion dates detected.';
             }
 
             // Attach validation results to this finding.
@@ -258,15 +249,17 @@ new class extends Component
         }
 
         $importedCount = 0;
+        $yearId = $this->implementationYearId();
 
         try {
-            DB::transaction(function () use (&$importedCount) {
+            DB::transaction(function () use (&$importedCount, $yearId) {
 
                 foreach ($this->importPreview as $row) {
 
                     // Create the finding.
                     $finding = AuditFinding::create([
                         'company_id' => $this->companyId(),
+                        'implementation_year_id' => $yearId,
                         'audit_type' => $this->selectedAuditType,
                         'auditor' => $row['auditor'] ?: null,
                         'finding_category' => $row['category'],
@@ -377,6 +370,7 @@ new class extends Component
             'assignees',
         ])
             ->where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
             ->when($this->categoryFilter !== 'all', function ($query) {
                 $query->where('finding_category', $this->categoryFilter);
             })
@@ -410,11 +404,25 @@ new class extends Component
 
         $companyName = Company::find($this->companyId())?->name ?? 'Company';
 
+        $implementationYear = \App\Models\ImplementationYear::findOrFail(
+            $this->implementationYearId()
+        )->year;
+
+        $safeCompanyName = preg_replace(
+            '/[^A-Za-z0-9_-]+/',
+            '_',
+            trim($companyName)
+        );
+
+        $exportDate = now()->format('d-m-Y');
+
         if ($this->auditTypeFilter === 'all') {
             $path = AuditFindingExport::generateZip($findings, $companyName);
 
+            $filename = "Audit Findings Reports_{$safeCompanyName}({$implementationYear})_{$exportDate}.zip";
+
             return response()
-                ->download($path, "Audit Findings Reports - {$companyName}.zip")
+                ->download($path, $filename)
                 ->deleteFileAfterSend(true);
         }
 
@@ -427,7 +435,7 @@ new class extends Component
             ? 'Internal Audit Findings'
             : 'External Audit Findings';
 
-        $filename = "{$auditName} - {$companyName}.xlsx";
+        $filename = "{$auditName}_{$safeCompanyName}({$implementationYear})_{$exportDate}.xlsx";
 
         return response()
             ->download($path, $filename)
@@ -505,7 +513,8 @@ new class extends Component
     public function getAuditTypeCountsProperty(): array
     {
         $query = AuditFinding::query()
-            ->where('company_id', $this->companyId());
+            ->where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId());
 
         return [
             'internal' => (clone $query)
@@ -522,6 +531,7 @@ new class extends Component
     {
         $findings = AuditFinding::with('actions')
             ->where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
             ->when($this->selectedAuditType, function ($query) {
                 $query->where('audit_type', $this->selectedAuditType);
             })
@@ -581,6 +591,7 @@ new class extends Component
                 ->orderByDesc('id'),
         ])
             ->where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
             ->findOrFail($this->viewingFindingId);
     }
 
@@ -593,7 +604,8 @@ new class extends Component
         return \App\Models\AuditFindingActivity::with(['user', 'action'])
             ->where('audit_finding_id', $this->editingFindingId)
             ->whereHas('finding', function ($query) {
-                $query->where('company_id', $this->companyId());
+                $query->where('company_id', $this->companyId())
+                    ->where('implementation_year_id', $this->implementationYearId());
             })
             ->orderByDesc('created_at')
             ->orderByDesc('id')
@@ -655,7 +667,8 @@ new class extends Component
                 ->orderByDesc('id'),
         ])
             ->where('company_id', $this->companyId())
-    ->findOrFail($id);
+            ->where('implementation_year_id', $this->implementationYearId())
+            ->findOrFail($id);
 
         $this->editingFindingId = $finding->id;
         $this->audit_type = $finding->audit_type;
@@ -815,7 +828,9 @@ new class extends Component
     public function editActionTracking(int $actionId): void
     {
         $finding = AuditFinding::where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
             ->findOrFail($this->viewingFindingId);
+
         $action = $finding->actions()->findOrFail($actionId);
 
         $this->trackingActionId = $action->id;
@@ -867,7 +882,9 @@ new class extends Component
         ]);
 
         $finding = AuditFinding::where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
             ->findOrFail($this->viewingFindingId);
+
         $action = $finding->actions()->findOrFail($this->trackingActionId);
 
         $changes = [];
@@ -951,6 +968,7 @@ new class extends Component
         }
 
         $finding = AuditFinding::where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
             ->findOrFail($findingId);
 
         $action = $finding->actions()->findOrFail($id);
@@ -1020,6 +1038,7 @@ new class extends Component
         }
 
         $finding = AuditFinding::where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
             ->findOrFail($findingId);
 
         $action = $finding->actions()->findOrFail($id);
@@ -1124,6 +1143,7 @@ new class extends Component
             if ($this->editingFindingId) {
                 $finding = AuditFinding::with('actions')
                     ->where('company_id', $this->companyId())
+                    ->where('implementation_year_id', $this->implementationYearId())
                     ->findOrFail($this->editingFindingId);
 
                 // Store the original finding details.
@@ -1309,6 +1329,7 @@ new class extends Component
                 // Create a new audit finding.
                 $finding = AuditFinding::create([
                     'company_id' => $this->companyId(),
+                    'implementation_year_id' => $this->implementationYearId(),
                     'audit_type' => $this->selectedAuditType,
                     'finding_category' => $validated['finding_category'],
                     'clause' => $validated['clause'] ?? null,
@@ -1460,6 +1481,7 @@ new class extends Component
     {
         // Only allow deletion within the user's company and selected audit type.
         $finding = AuditFinding::where('company_id', $this->companyId())
+            ->where('implementation_year_id', $this->implementationYearId())
             ->where('audit_type', $this->selectedAuditType)
             ->findOrFail($id);
 
@@ -2797,25 +2819,6 @@ new class extends Component
                                 <p class="mt-1 text-sm text-[#718078] dark:text-[#A4B5AB]">
                                     View and manage all recorded audit findings.
                                 </p>
-
-                                @if (auth()->user()->isSuperAdmin())
-                                    <div class="mt-4 max-w-xs">
-                                        <label for="selectedCompanyId"
-                                            class="mb-2 block text-sm font-semibold text-[#263B33] dark:text-[#E4EEE8]">
-                                            Viewing Company
-                                        </label>
-
-                                        <select id="selectedCompanyId"
-                                            wire:model.live="selectedCompanyId"
-                                            class="w-full rounded-xl border border-[#DCE9E1] bg-white px-4 py-3 text-sm text-[#263B33] shadow-sm focus:border-[#286B57] focus:ring-[#286B57] dark:border-[#35483E] dark:bg-[#22332B] dark:text-white">
-                                            @foreach ($companies as $company)
-                                                <option value="{{ $company->id }}">
-                                                    {{ $company->name }}
-                                                </option>
-                                            @endforeach
-                                        </select>
-                                    </div>
-                                @endif
                             </div>
 
                         <!-- Filters and Search -->
