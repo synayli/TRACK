@@ -2358,7 +2358,7 @@ new class extends Component
                                         @endif
 
                                         <p class="mt-3 text-xs text-[#829188]">
-                                            By: {{ $activity->user?->name ?? 'System / unavailable user' }}
+                                            By: {{ $activity->user_name ?? $activity->user?->name ?? 'System' }}
                                         </p>
                                     </div>
 

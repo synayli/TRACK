@@ -2145,7 +2145,7 @@ new class extends Component
                                             </div>
                                         @endif
                                         <p class="mt-3 text-xs text-[#829188]">
-                                            By: {{ $history->user?->name ?? 'System / unavailable user' }}
+                                            By: {{ $history->user_name ?? $history->user?->name ?? 'System' }}
                                         </p>
                                     </div>
                                 @empty
