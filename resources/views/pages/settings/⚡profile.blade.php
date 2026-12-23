@@ -160,7 +160,7 @@ new #[Title('Profile settings')] class extends Component {
                         >
                     @elseif (Auth::user()->profile_photo_path)
                         <img
-                            src="{{ route('profile-photo.show') }}"
+                            src="{{ route('profile-photo.show', ['v' => Auth::user()->profile_photo_path]) }}"
                             alt="Profile picture"
                             class="h-24 w-24 rounded-full border-4 border-white object-cover shadow-md ring-1 ring-gray-200 dark:border-[#1B2A21] dark:ring-gray-600"
                         >

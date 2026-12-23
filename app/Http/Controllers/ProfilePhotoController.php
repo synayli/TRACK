@@ -24,7 +24,9 @@ class ProfilePhotoController extends Controller
         abort_unless(Storage::disk('public')->exists($path), 404);
 
         return Storage::disk('public')->response($path, null, [
-            'Cache-Control' => 'private, max-age=3600',
+            'Cache-Control' => 'private, no-store, no-cache, must-revalidate, max-age=0',
+            'Pragma' => 'no-cache',
+            'Expires' => '0',
         ]);
     }
 }
